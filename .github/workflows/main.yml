@@ -1,0 +1,48 @@
+name: Cloud PC Setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Doba běhu v minutách (max 360)'
+        required: true
+        default: '120'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Instalace a pripojeni Tailscale
+        shell: powershell
+        run: |
+          Invoke-WebRequest -Uri "https://tailscale.com" -OutFile "tailscale.exe"
+          Start-Process -FilePath ".\tailscale.exe" -ArgumentList "/quiet" -Wait
+          Start-Sleep -Seconds 10
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_KEY }} --unattended
+
+      - name: Instalace a nastaveni RustDesk
+        shell: powershell
+        run: |
+          $url = "https://github.com"
+          Invoke-WebRequest -Uri $url -OutFile "rustdesk.exe"
+          Start-Process -FilePath ".\rustdesk.exe" -ArgumentList "--silent-install" -Wait
+          Start-Sleep -Seconds 15
+          & "C:\Program Files\RustDesk\rustdesk.exe" --password "${{ secrets.RUSTDESK_PASSWORD }}"
+
+      - name: Zobrazeni pripojovacich udaju
+        shell: powershell
+        run: |
+          $ts_ip = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          $rd_id = & "C:\Program Files\RustDesk\rustdesk.exe" --get-id
+          Write-Host "=========================================="
+          Write-Host "TAILSCALE IP ADRESA: $ts_ip"
+          Write-Host "RUSTDESK ID: $rd_id"
+          Write-Host "=========================================="
+
+      - name: Udrzeni behu serveru
+        shell: powershell
+        run: |
+          $seconds = [int]"${{ github.event.inputs.duration }}" * 60
+          Start-Sleep -Seconds $seconds
