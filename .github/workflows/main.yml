@@ -55,8 +55,9 @@ jobs:
             cloud-pc-data-
 
       - name: Rozbalení obnovených dat
-        if: steps.cache-restore.outputs.cache-hit == 'true' || hashFiles('C:\CloudBackup\*.zip') != ''
+        if: hashFiles('C:\CloudBackup\*.zip') != ''
         run: |
+          $ErrorActionPreference = "SilentlyContinue"
           if (Test-Path "C:\CloudBackup\mojedata.zip") {
             Expand-Archive -Path "C:\CloudBackup\mojedata.zip" -DestinationPath "C:\MojeData" -Force
           }
@@ -88,12 +89,10 @@ jobs:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $ErrorActionPreference = "Continue"
-          # Povolení RDP a nastavení hesla pro runneradmin
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           net user runneradmin "$env:RD_PASSWORD"
 
-          # Nastavení RustDesk hesla
           $rdPath = (Get-Command rustdesk.exe -ErrorAction SilentlyContinue).Source
           if ($rdPath) {
             Start-Process -FilePath $rdPath -ArgumentList "--password", "$env:RD_PASSWORD" -NoNewWindow
@@ -111,18 +110,26 @@ jobs:
         env:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
-          $seconds = [int]$env:MINUTES * 60
-          Write-Host "Virtuální PC poběží $($env:MINUTES) minut. Pro ukončení a uložení dat klikněte na Cancel workflow."
-          Start-Sleep -Seconds $seconds
+          $endTime = (Get-Date).AddMinutes([int]$env:MINUTES)
+          Write-Host "Virtuální PC poběží $($env:MINUTES) minut. Pro ukončení a uložení dat klikněte jednou na Cancel workflow."
+          while ((Get-Date) -lt $endTime) {
+            Start-Sleep -Seconds 5
+          }
 
       - name: Příprava na uložení (zavření prohlížečů a Tailscale)
         if: always()
         run: |
           $ErrorActionPreference = "SilentlyContinue"
           Write-Host "Ukončuji prohlížeče a Tailscale..."
-          Stop-Process -Name "chrome", "msedge", "rustdesk" -Force
-          Stop-Service -Name "Tailscale" -Force
-          Start-Sleep -Seconds 3
+          taskkill /F /IM chrome.exe /T 2>$null
+          taskkill /F /IM msedge.exe /T 2>$null
+          taskkill /F /IM rustdesk.exe /T 2>$null
+          net stop Tailscale 2>$null
+          Start-Sleep -Seconds 2
+
+          Write-Host "Promazávám zbytečnou cache prohlížečů pro rychlé uložení..."
+          Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
 
           Write-Host "Balím data do C:\CloudBackup..."
           Remove-Item "C:\CloudBackup\*.zip" -Force
@@ -139,6 +146,7 @@ jobs:
           if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*") {
             Compress-Archive -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*" -DestinationPath "C:\CloudBackup\edge.zip" -CompressionLevel Fastest -Force
           }
+          Write-Host "Balení dokončeno."
 
       - name: Uložení dat, prohlížeče a IP do mezipaměti (Cache)
         if: always()
