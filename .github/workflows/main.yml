@@ -77,9 +77,14 @@ jobs:
       - name: Instalace Tailscale a RustDesk
         run: |
           choco install tailscale -y --no-progress
-          # Stažení nejnovějšího stabilního RustDesku (64-bit)
-          Invoke-WebRequest -Uri "https://github.com" -OutFile "C:\rustdesk.exe"
-          Start-Process -FilePath "C:\rustdesk.exe" -ArgumentList "--silent-install" -Wait
+          
+          # Automatické zjištění a stažení nejnovějšího 64-bit MSI instalátoru RustDesku
+          $release = Invoke-RestMethod -Uri "https://github.com"
+          $asset = $release.assets | Where-Object { $_.name -like "*x86_64.msi" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "C:\rustdesk.msi"
+          
+          # Tichá instalace MSI balíčku
+          Start-Process -FilePath "msiexec.exe" -ArgumentList "/i C:\rustdesk.msi /qn /norestart" -Wait
           Start-Sleep -Seconds 5
 
       - name: Spuštění Tailscale se stejnou IP
@@ -193,3 +198,8 @@ jobs:
         with:
           path: C:\CloudBackup
           key: cloud-pc-data-${{ github.run_id }}
+Run $ErrorActionPreference = "Continue" 
+
+The password does not meet the password policy requirements. Check the minimum password length, password complexity and password history requirements. 
+
+More help is available by typing NET HELPMSG 2245.
