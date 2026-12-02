@@ -45,7 +45,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
 
-          # Vytvoření souboru na Ploše pro bezpečné ukončení a uložení
           $batContent = "@echo off`r`necho Ukladam data a vypinam Cloud PC...`r`necho stop > C:\stop.txt`r`ntimeout /t 3 >nul"
           Set-Content -Path "C:\Users\Public\Desktop\ULOZIT_A_VYPNOUT.bat" -Value $batContent -Encoding ASCII
 
@@ -77,7 +76,7 @@ jobs:
 
       - name: Instalace Tailscale a RustDesk
         run: |
-          choco install tailscale rustdesk.portable -y --no-progress
+          choco install tailscale rustdesk -y --no-progress
 
       - name: Spuštění Tailscale se stejnou IP
         env:
@@ -86,20 +85,26 @@ jobs:
           $ErrorActionPreference = "Continue"
           net start Tailscale 2>$null
           Start-Sleep -Seconds 3
-          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --reset
+          Start-Sleep -Seconds 3
 
-      - name: Konfigurace RustDesk, RDP a zobrazení údajů
+      - name: Konfigurace RDP, RustDesk a zobrazení údajů
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $ErrorActionPreference = "Continue"
+          # Plné povolení RDP (včetně vypnutí NLA blokace)
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           net user runneradmin "$env:RD_PASSWORD"
 
-          $rdPath = (Get-Command rustdesk.exe -ErrorAction SilentlyContinue).Source
-          if ($rdPath) {
-            Start-Process -FilePath $rdPath -ArgumentList "--password", "$env:RD_PASSWORD" -NoNewWindow
+          # Spuštění RustDesk jako služby na pozadí a nastavení hesla
+          $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
+          if (Test-Path $rdExe) {
+            Start-Process -FilePath $rdExe -ArgumentList "--install-service" -Wait
+            Start-Sleep -Seconds 2
+            Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -Wait
           }
 
           $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
@@ -129,18 +134,15 @@ jobs:
         if: always()
         run: |
           $ErrorActionPreference = "SilentlyContinue"
-          Write-Host "Ukončuji prohlížeče a Tailscale..."
           taskkill /F /IM chrome.exe /T 2>$null
           taskkill /F /IM msedge.exe /T 2>$null
           taskkill /F /IM rustdesk.exe /T 2>$null
           net stop Tailscale 2>$null
           Start-Sleep -Seconds 2
 
-          Write-Host "Promazávám zbytečnou cache prohlížečů..."
           Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
           Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
 
-          Write-Host "Balím data do C:\CloudBackup..."
           Remove-Item "C:\CloudBackup\*.zip" -Force
 
           if (Test-Path "C:\MojeData\*") {
@@ -155,7 +157,6 @@ jobs:
           if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*") {
             Compress-Archive -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*" -DestinationPath "C:\CloudBackup\edge.zip" -CompressionLevel Fastest -Force
           }
-          Write-Host "Balení dokončeno."
 
       - name: Uložení dat, prohlížeče a IP do mezipaměti (Cache)
         if: always()
