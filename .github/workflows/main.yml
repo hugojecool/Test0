@@ -95,41 +95,43 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           
-          # 1. Vypnutí požadavku na složité heslo ve Windows, aby prošlo jakékoli heslo
+          # 1. Vypnutí složitosti hesla a nastavení hesla pro runneradmin
           secedit /export /cfg C:\secpol.cfg
           (Get-Content C:\secpol.cfg) -replace "PasswordComplexity = 1", "PasswordComplexity = 0" | Set-Content C:\secpol.cfg
           secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
           Remove-Item C:\secpol.cfg -Force
 
-          # 2. Povolení RDP a nastavení hesla pro runneradmin
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           net user runneradmin "$env:RD_PASSWORD"
 
-          # 3. Vytvoření aktivní grafické relace (aby RustDesk měl obraz a nevisel na "Připojování")
+          # 2. Vytvoření aktivní grafické relace (aby RustDesk měl obraz a nevisel na "Připojování")
           cmdkey /generic:TERMSRV/127.0.0.2 /user:runneradmin /pass:"$env:RD_PASSWORD"
           Start-Process mstsc.exe -ArgumentList "/v:127.0.0.2 /w:1920 /h:1080"
           Start-Sleep -Seconds 5
 
-          # 4. Konfigurace RustDesk bez zasekávajících se příkazů
-          New-NetFirewallRule -DisplayName "RustDesk" -Direction Inbound -Protocol TCP -LocalPort 21115-21119 -Action Allow | Out-Null
-          New-NetFirewallRule -DisplayName "RustDesk UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow | Out-Null
+          # 3. Povolení všech portů RustDesk ve Firewallu
+          New-NetFirewallRule -DisplayName "RustDesk All TCP" -Direction Inbound -Protocol TCP -LocalPort 21114-21119 -Action Allow | Out-Null
+          New-NetFirewallRule -DisplayName "RustDesk All UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow | Out-Null
+
+          # 4. Zápis konfigurace přímého IP připojení pro službu RustDesk i uživatele
+          $rdConfigs = @(
+            "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config",
+            "C:\Users\runneradmin\AppData\Roaming\RustDesk\config",
+            "$env:APPDATA\RustDesk\config"
+          )
+          foreach ($dir in $rdConfigs) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Set-Content -Path "$dir\RustDesk2.toml" -Value "direct-server = 'Y'`ndirect-access-port = '21118'"
+          }
 
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
           if (Test-Path $rdExe) {
-            net start RustDesk 2>$null
-            Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -NoNewWindow
-            Start-Sleep -Seconds 3
-            
-            # Povolení přímého připojení přes IP adresu (nutné pro Tailscale)
-            $rdConfigDir = "$env:APPDATA\RustDesk\config"
-            New-Item -ItemType Directory -Force -Path $rdConfigDir | Out-Null
-            Set-Content -Path "$rdConfigDir\RustDesk2.toml" -Value "direct-server = 'Y'"
-            
-            # Restart služby RustDesk, aby načetla přímé IP připojení a heslo
             net stop RustDesk 2>$null
             Start-Sleep -Seconds 2
+            Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -NoNewWindow
+            Start-Sleep -Seconds 3
             net start RustDesk 2>$null
           }
 
@@ -137,7 +139,8 @@ jobs:
           Write-Host "====================================================="
           Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ"
           Write-Host "Tailscale IP adresa : $tsIP"
-          Write-Host "RDP / RustDesk User : runneradmin"
+          Write-Host "RustDesk adresa     : ${tsIP}:21118"
+          Write-Host "RDP Uživatel        : runneradmin"
           Write-Host "Heslo               : (vaše RUSTDESK_PASSWORD)"
           Write-Host "====================================================="
 
