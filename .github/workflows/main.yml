@@ -67,6 +67,7 @@ jobs:
         env:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
+          $ErrorActionPreference = "Continue"
           $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
           
           Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
@@ -78,17 +79,21 @@ jobs:
           Register-ScheduledTask -TaskName "TailscaleUp" -Action $action -User "SYSTEM" -Force | Out-Null
           Start-ScheduledTask -TaskName "TailscaleUp"
           
-          # Čekání na skutečné přidělení Tailscale IP (až 30 sekund)
+          # Bezpečné čekání na přidělení Tailscale IP (až 40 sekund)
           $ip = ""
-          for ($i = 0; $i -lt 15; $i++) {
+          for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep -Seconds 2
-            $ip = (& $tsExe ip -4 2>$null).Trim()
-            if ($ip -match "^100\.") { break }
+            $rawIp = & $tsExe ip -4 2>$null
+            if ($null -ne $rawIp) {
+              $ip = ($rawIp | Out-String).Trim()
+              if ($ip -match "^100\.") { break }
+            }
           }
           Unregister-ScheduledTask -TaskName "TailscaleUp" -Confirm:$false -ErrorAction SilentlyContinue
           
           if (-not ($ip -match "^100\.")) {
-            throw "Chyba: Tailscale nezískal platnou IP adresu. Zkontroluj TAILSCALE_AUTH_KEY."
+            & $tsExe status
+            throw "Chyba: Tailscale nezískal platnou IP adresu. Zkontroluj platnost TAILSCALE_AUTH_KEY (může být expirovaný nebo jednorázový)."
           }
 
           # Nastavení Tailscale sítě na Private, aby Windows Firewall neblokoval RDP/RustDesk
@@ -128,7 +133,6 @@ jobs:
           Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -WindowStyle Hidden
           Start-Sleep -Seconds 2
 
-          # Zápis direct-server = 'Y' přímo do konfiguračních souborů RustDesku (pro uživatele i službu)
           $configPaths = @(
             "$env:APPDATA\RustDesk\config",
             "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config"
@@ -198,5 +202,3 @@ jobs:
             C:\MojeData
             C:\ProgramData\Tailscale
             ~\AppData\Local\Google\Chrome\User Data
-            ~\AppData\Local\Microsoft\Edge\User Data
-          key: cloud-pc-full-${{ github.run_id }}
