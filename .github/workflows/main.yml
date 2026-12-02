@@ -61,19 +61,15 @@ jobs:
         run: |
           $ErrorActionPreference = "SilentlyContinue"
           if (Test-Path "C:\CloudBackup\mojedata.zip") {
-            Write-Host "Obnovuji MojeData..."
             Expand-Archive -Path "C:\CloudBackup\mojedata.zip" -DestinationPath "C:\MojeData" -Force
           }
           if (Test-Path "C:\CloudBackup\tailscale.zip") {
-            Write-Host "Obnovuji Tailscale identitu (pro stejnou IP)..."
             Expand-Archive -Path "C:\CloudBackup\tailscale.zip" -DestinationPath "C:\ProgramData\Tailscale" -Force
           }
           if (Test-Path "C:\CloudBackup\chrome.zip") {
-            Write-Host "Obnovuji Chrome..."
             Expand-Archive -Path "C:\CloudBackup\chrome.zip" -DestinationPath "$env:LOCALAPPDATA\Google\Chrome\User Data" -Force
           }
           if (Test-Path "C:\CloudBackup\edge.zip") {
-            Write-Host "Obnovuji Edge..."
             Expand-Archive -Path "C:\CloudBackup\edge.zip" -DestinationPath "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Force
           }
 
@@ -89,15 +85,11 @@ jobs:
           $ErrorActionPreference = "Continue"
           net stop Tailscale 2>$null
           Start-Sleep -Seconds 2
+          Remove-Item "C:\ProgramData\Tailscale\*.lock" -Force 2>$null
           net start Tailscale 2>$null
           Start-Sleep -Seconds 3
 
-          # Pokud existuje záloha identity, připojíme se bez --reset, aby zůstala stejná IP
-          if (Test-Path "C:\CloudBackup\tailscale.zip") {
-            & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended
-          } else {
-            & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --reset
-          }
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --force-reauth
           Start-Sleep -Seconds 3
 
       - name: Konfigurace obrazovky, RDP a RustDesk
@@ -197,19 +189,43 @@ jobs:
           net stop Tailscale 2>$null
           Start-Sleep -Seconds 2
 
-          Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
-          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
+          $chromeDir = "$env:LOCALAPPDATA\Google\Chrome\User Data"
+          $edgeDir = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
+
+          Get-ChildItem $chromeDir -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
+          Get-ChildItem $edgeDir -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
 
           Remove-Item "C:\CloudBackup\*.zip" -Force
 
-          if ((Get-ChildItem "C:\MojeData" -Force | Measure-Object).Count -gt 0) {
-            Write-Host "Balím MojeData..."
-            Compress-Archive -Path "C:\MojeData\*" -DestinationPath "C:\CloudBackup\mojedata.zip" -Force
+          $backups = @{
+            "mojedata.zip"  = "C:\MojeData"
+            "tailscale.zip" = "C:\ProgramData\Tailscale"
+            "chrome.zip"    = $chromeDir
+            "edge.zip"      = $edgeDir
           }
-          if ((Get-ChildItem "C:\ProgramData\Tailscale" -Force | Measure-Object).Count -gt 0) {
-            Write-Host "Balím Tailscale..."
-            Compress-Archive -Path "C:\ProgramData\Tailscale\*" -DestinationPath "C:\CloudBackup\tailscale.zip" -Force
+
+          foreach ($item in $backups.GetEnumerator()) {
+            $zipName = $item.Key
+            $srcPath = $item.Value
+            if ((Test-Path $srcPath) -and ((Get-ChildItem $srcPath -Force | Measure-Object).Count -gt 0)) {
+              Write-Host "Balím $zipName..."
+              Compress-Archive -Path "$srcPath\*" -DestinationPath "C:\CloudBackup\$zipName" -Force
+            }
           }
-          if ((Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Force | Measure-Object).Count -gt 0) {
-            Write-Host "Balím Chrome..."
-            Compress-Archive -Path "$env:LOCALAPPDATA\Google\Chrome\User Data\*" -DestinationPath "C:\CloudBackup\chrome.zip" -Force
+
+          Get-ChildItem "C:\CloudBackup"
+
+      - name: Uložení do GitHub Cloud Artifacts (záloha ke stažení)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-pc-zaloha-${{ github.run_number }}
+          path: C:\CloudBackup\*.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Uložení do mezipaměti pro další spuštění (Cache)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\CloudBackup
