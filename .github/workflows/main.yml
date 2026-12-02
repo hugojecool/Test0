@@ -1,44 +1,127 @@
+name: Windows Cloud PC (Stálá IP, Data a Prohlížeč)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: 'Délka běhu v minutách (15 - 300)'
+        required: true
+        default: '120'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-pc:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Kontrola nastavení a tajných klíčů
+        env:
+          MINUTES: ${{ inputs.session_minutes }}
+          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+        run: |
+          $minutes = 0
+          if (-not [int]::TryParse($env:MINUTES, [ref]$minutes) -or $minutes -lt 15 -or $minutes -gt 300) {
+            throw 'Chyba: Délka běhu musí být číslo mezi 15 a 300.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
+            throw 'Chyba: Přidejte TAILSCALE_AUTH_KEY do Secrets v nastavení repozitáře.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RD_PASSWORD) -or $env:RD_PASSWORD.Length -lt 8) {
+            throw 'Chyba: Přidejte RUSTDESK_PASSWORD (alespoň 8 znaků) do Secrets.'
+          }
+
+      - name: Příprava složek a tlačítka pro uložení
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\MojeData" | Out-Null
+          New-Item -ItemType Directory -Force -Path "C:\CloudBackup" | Out-Null
+          New-Item -ItemType Directory -Force -Path "C:\ProgramData\Tailscale" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
+
+          $batContent = "@echo off`r`necho Ukladam data a vypinam Cloud PC...`r`necho stop > C:\stop.txt`r`ntimeout /t 3 >nul"
+          Set-Content -Path "C:\Users\Public\Desktop\ULOZIT_A_VYPNOUT.bat" -Value $batContent -Encoding ASCII
+
+      - name: Obnovení dat z mezipaměti (Cache)
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\CloudBackup
+          key: cloud-pc-data-${{ github.run_id }}
+          restore-keys: |
+            cloud-pc-data-
+
+      - name: Rozbalení obnovených dat
+        if: hashFiles('C:\CloudBackup\*.zip') != ''
+        run: |
+          $ErrorActionPreference = "SilentlyContinue"
+          if (Test-Path "C:\CloudBackup\mojedata.zip") {
+            tar -xf "C:\CloudBackup\mojedata.zip" -C "C:\MojeData"
+          }
+          if (Test-Path "C:\CloudBackup\tailscale.zip") {
+            tar -xf "C:\CloudBackup\tailscale.zip" -C "C:\ProgramData\Tailscale"
+          }
+          if (Test-Path "C:\CloudBackup\chrome.zip") {
+            tar -xf "C:\CloudBackup\chrome.zip" -C "$env:LOCALAPPDATA\Google\Chrome\User Data"
+          }
+          if (Test-Path "C:\CloudBackup\edge.zip") {
+            tar -xf "C:\CloudBackup\edge.zip" -C "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
+          }
+
+      - name: Instalace Tailscale a RustDesk
+        run: |
+          choco install tailscale rustdesk.install -y --no-progress
+          Start-Sleep -Seconds 3
+
+      - name: Spuštění Tailscale se stejnou IP
+        env:
+          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          net start Tailscale 2>$null
+          Start-Sleep -Seconds 2
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --reset
+          Start-Sleep -Seconds 2
+
       - name: Konfigurace obrazovky, RDP a RustDesk
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $ErrorActionPreference = "Continue"
           
-          # 1. Vypnutí požadavku na složité heslo a nastavení hesla pro runneradmin
           secedit /export /cfg C:\secpol.cfg
           (Get-Content C:\secpol.cfg) -replace "PasswordComplexity = 1", "PasswordComplexity = 0" | Set-Content C:\secpol.cfg
           secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
           Remove-Item C:\secpol.cfg -Force
           net user runneradmin "$env:RD_PASSWORD"
 
-          # 2. Povolení RDP
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
-          # 3. Připojení aktuální relace na konzoli
           $sessionId = (query session | Select-String "runneradmin").ToString().Trim().Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[2]
           if ($sessionId) {
             tscon $sessionId /dest:console 2>$null
           }
 
-          # 4. Povolení portů RustDesk a Tailscale rozhraní ve Firewallu
           New-NetFirewallRule -DisplayName "RustDesk TCP" -Direction Inbound -Protocol TCP -LocalPort 21114-21119 -Action Allow -Profile Any | Out-Null
           New-NetFirewallRule -DisplayName "RustDesk UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow -Profile Any | Out-Null
           Get-NetConnectionProfile | Where-Object { $_.InterfaceAlias -like "*Tailscale*" } | Set-NetConnectionProfile -NetworkCategory Private
 
-          # 5. Správná inicializace RustDesku, hesla a přímého IP připojení
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
           if (Test-Path $rdExe) {
-            # Nejdříve necháme službu běžet, aby vygenerovala ID a konfigurační soubory
             net start RustDesk 2>$null
             Start-Sleep -Seconds 5
 
-            # Nastavíme heslo (služba MUSÍ běžet!)
             & $rdExe --password "$env:RD_PASSWORD"
             Start-Sleep -Seconds 2
 
-            # Zastavíme službu, bezpečně dopíšeme povolení přímé IP a znovu spustíme
             net stop RustDesk 2>$null
             Start-Sleep -Seconds 2
 
@@ -77,3 +160,61 @@
           Write-Host "Nebo zadej RustDesk ID     : $rdID"
           Write-Host "Heslo                      : (vaše RUSTDESK_PASSWORD)"
           Write-Host "====================================================="
+
+      - name: Běh relace (udržování PC zapnutého)
+        env:
+          MINUTES: ${{ inputs.session_minutes }}
+        run: |
+          if (Test-Path "C:\stop.txt") { Remove-Item "C:\stop.txt" -Force }
+          $endTime = (Get-Date).AddMinutes([int]$env:MINUTES)
+          Write-Host "Virtuální PC běží. Pro ukončení a uložení klikněte na Ploše na ULOZIT_A_VYPNOUT.bat"
+          while ((Get-Date) -lt $endTime) {
+            if (Test-Path "C:\stop.txt") {
+              Write-Host "Byl zjištěn požadavek na ukončení a uložení!"
+              break
+            }
+            Start-Sleep -Seconds 3
+          }
+
+      - name: Rychlé zabalení dat (funguje i při Cancel workflow)
+        if: always()
+        run: |
+          $ErrorActionPreference = "SilentlyContinue"
+          taskkill /F /IM chrome.exe /T 2>$null
+          taskkill /F /IM msedge.exe /T 2>$null
+          taskkill /F /IM rustdesk.exe /T 2>$null
+          net stop Tailscale 2>$null
+
+          Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
+
+          Remove-Item "C:\CloudBackup\*.zip" -Force
+
+          if (Test-Path "C:\MojeData\*") {
+            tar -a -c -f "C:\CloudBackup\mojedata.zip" -C "C:\MojeData" .
+          }
+          if (Test-Path "C:\ProgramData\Tailscale\*") {
+            tar -a -c -f "C:\CloudBackup\tailscale.zip" -C "C:\ProgramData\Tailscale" .
+          }
+          if (Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data\*") {
+            tar -a -c -f "C:\CloudBackup\chrome.zip" -C "$env:LOCALAPPDATA\Google\Chrome\User Data" .
+          }
+          if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*") {
+            tar -a -c -f "C:\CloudBackup\edge.zip" -C "$env:LOCALAPPDATA\Microsoft\Edge\User Data" .
+          }
+
+      - name: Uložení do GitHub Cloud Artifacts (záloha ke stažení)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-pc-zaloha-${{ github.run_number }}
+          path: C:\CloudBackup\*.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Uložení do mezipaměti pro další spuštění (Cache)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\CloudBackup
+          key: cloud-pc-data-${{ github.run_id }}
