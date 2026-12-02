@@ -58,20 +58,23 @@ jobs:
             cloud-pc-data-
 
       - name: Rozbalení obnovených dat
-        if: hashFiles('C:\CloudBackup\*.zip') != ''
         run: |
           $ErrorActionPreference = "SilentlyContinue"
           if (Test-Path "C:\CloudBackup\mojedata.zip") {
-            tar -xf "C:\CloudBackup\mojedata.zip" -C "C:\MojeData"
+            Write-Host "Obnovuji MojeData..."
+            Expand-Archive -Path "C:\CloudBackup\mojedata.zip" -DestinationPath "C:\MojeData" -Force
           }
           if (Test-Path "C:\CloudBackup\tailscale.zip") {
-            tar -xf "C:\CloudBackup\tailscale.zip" -C "C:\ProgramData\Tailscale"
+            Write-Host "Obnovuji Tailscale identitu (pro stejnou IP)..."
+            Expand-Archive -Path "C:\CloudBackup\tailscale.zip" -DestinationPath "C:\ProgramData\Tailscale" -Force
           }
           if (Test-Path "C:\CloudBackup\chrome.zip") {
-            tar -xf "C:\CloudBackup\chrome.zip" -C "$env:LOCALAPPDATA\Google\Chrome\User Data"
+            Write-Host "Obnovuji Chrome..."
+            Expand-Archive -Path "C:\CloudBackup\chrome.zip" -DestinationPath "$env:LOCALAPPDATA\Google\Chrome\User Data" -Force
           }
           if (Test-Path "C:\CloudBackup\edge.zip") {
-            tar -xf "C:\CloudBackup\edge.zip" -C "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
+            Write-Host "Obnovuji Edge..."
+            Expand-Archive -Path "C:\CloudBackup\edge.zip" -DestinationPath "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Force
           }
 
       - name: Instalace Tailscale a RustDesk
@@ -84,10 +87,18 @@ jobs:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           $ErrorActionPreference = "Continue"
+          net stop Tailscale 2>$null
+          Start-Sleep -Seconds 2
           net start Tailscale 2>$null
-          Start-Sleep -Seconds 2
-          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --reset
-          Start-Sleep -Seconds 2
+          Start-Sleep -Seconds 3
+
+          # Pokud existuje záloha identity, připojíme se bez --reset, aby zůstala stejná IP
+          if (Test-Path "C:\CloudBackup\tailscale.zip") {
+            & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended
+          } else {
+            & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --reset
+          }
+          Start-Sleep -Seconds 3
 
       - name: Konfigurace obrazovky, RDP a RustDesk
         env:
@@ -176,7 +187,7 @@ jobs:
             Start-Sleep -Seconds 3
           }
 
-      - name: Rychlé zabalení dat (funguje i při Cancel workflow)
+      - name: Rychlé zabalení dat
         if: always()
         run: |
           $ErrorActionPreference = "SilentlyContinue"
@@ -184,37 +195,21 @@ jobs:
           taskkill /F /IM msedge.exe /T 2>$null
           taskkill /F /IM rustdesk.exe /T 2>$null
           net stop Tailscale 2>$null
+          Start-Sleep -Seconds 2
 
           Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
           Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
 
           Remove-Item "C:\CloudBackup\*.zip" -Force
 
-          if (Test-Path "C:\MojeData\*") {
-            tar -a -c -f "C:\CloudBackup\mojedata.zip" -C "C:\MojeData" .
+          if ((Get-ChildItem "C:\MojeData" -Force | Measure-Object).Count -gt 0) {
+            Write-Host "Balím MojeData..."
+            Compress-Archive -Path "C:\MojeData\*" -DestinationPath "C:\CloudBackup\mojedata.zip" -Force
           }
-          if (Test-Path "C:\ProgramData\Tailscale\*") {
-            tar -a -c -f "C:\CloudBackup\tailscale.zip" -C "C:\ProgramData\Tailscale" .
+          if ((Get-ChildItem "C:\ProgramData\Tailscale" -Force | Measure-Object).Count -gt 0) {
+            Write-Host "Balím Tailscale..."
+            Compress-Archive -Path "C:\ProgramData\Tailscale\*" -DestinationPath "C:\CloudBackup\tailscale.zip" -Force
           }
-          if (Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data\*") {
-            tar -a -c -f "C:\CloudBackup\chrome.zip" -C "$env:LOCALAPPDATA\Google\Chrome\User Data" .
-          }
-          if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*") {
-            tar -a -c -f "C:\CloudBackup\edge.zip" -C "$env:LOCALAPPDATA\Microsoft\Edge\User Data" .
-          }
-
-      - name: Uložení do GitHub Cloud Artifacts (záloha ke stažení)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cloud-pc-zaloha-${{ github.run_number }}
-          path: C:\CloudBackup\*.zip
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Uložení do mezipaměti pro další spuštění (Cache)
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: C:\CloudBackup
-          key: cloud-pc-data-${{ github.run_id }}
+          if ((Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Force | Measure-Object).Count -gt 0) {
+            Write-Host "Balím Chrome..."
+            Compress-Archive -Path "$env:LOCALAPPDATA\Google\Chrome\User Data\*" -DestinationPath "C:\CloudBackup\chrome.zip" -Force
