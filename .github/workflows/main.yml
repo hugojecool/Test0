@@ -68,8 +68,20 @@ jobs:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
-          & $tsExe up --auth-key="$env:TS_KEY" --hostname="github-cloud-pc" --unattended
-          Start-Sleep -Seconds 5
+          
+          # Povolení ovládání Tailscale pro uživatele runneradmin (řeší chybu 401 Unauthorized)
+          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Start-Service -Name "Tailscale"
+          Start-Sleep -Seconds 3
+          
+          # Spuštění jako SYSTEM přes naplánovanou úlohu, aby prošlo první přihlášení
+          $action = New-ScheduledTaskAction -Execute $tsExe -Argument "up --auth-key=`"$env:TS_KEY`" --hostname=`"github-cloud-pc`" --operator=`"$env:USERNAME`" --unattended"
+          Register-ScheduledTask -TaskName "TailscaleUp" -Action $action -User "SYSTEM" -Force | Out-Null
+          Start-ScheduledTask -TaskName "TailscaleUp"
+          Start-Sleep -Seconds 8
+          Unregister-ScheduledTask -TaskName "TailscaleUp" -Confirm:$false -ErrorAction SilentlyContinue
+
           $ip = & $tsExe ip -4
           echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
 
