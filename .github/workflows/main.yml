@@ -76,18 +76,8 @@ jobs:
 
       - name: Instalace Tailscale a RustDesk
         run: |
-          choco install tailscale -y --no-progress
-          
-          # Instalace RustDesk přes winget (bez nutnosti volat GitHub API)
-          winget install --id RustDesk.RustDesk -e --silent --accept-package-agreements --accept-source-agreements
+          choco install tailscale rustdesk.install -y --no-progress
           Start-Sleep -Seconds 5
-          
-          # Záložní přímé stažení, pokud by winget RustDesk nenainstaloval
-          if (-not (Test-Path "C:\Program Files\RustDesk\rustdesk.exe")) {
-            Invoke-WebRequest -Uri "https://github.com" -OutFile "C:\rustdesk.msi"
-            Start-Process -FilePath "msiexec.exe" -ArgumentList "/i C:\rustdesk.msi /qn /norestart" -Wait
-            Start-Sleep -Seconds 5
-          }
 
       - name: Spuštění Tailscale se stejnou IP
         env:
