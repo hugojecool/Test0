@@ -78,14 +78,16 @@ jobs:
         run: |
           choco install tailscale -y --no-progress
           
-          # Automatické zjištění a stažení nejnovějšího 64-bit MSI instalátoru RustDesku
-          $release = Invoke-RestMethod -Uri "https://github.com"
-          $asset = $release.assets | Where-Object { $_.name -like "*x86_64.msi" } | Select-Object -First 1
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "C:\rustdesk.msi"
-          
-          # Tichá instalace MSI balíčku
-          Start-Process -FilePath "msiexec.exe" -ArgumentList "/i C:\rustdesk.msi /qn /norestart" -Wait
+          # Instalace RustDesk přes winget (bez nutnosti volat GitHub API)
+          winget install --id RustDesk.RustDesk -e --silent --accept-package-agreements --accept-source-agreements
           Start-Sleep -Seconds 5
+          
+          # Záložní přímé stažení, pokud by winget RustDesk nenainstaloval
+          if (-not (Test-Path "C:\Program Files\RustDesk\rustdesk.exe")) {
+            Invoke-WebRequest -Uri "https://github.com" -OutFile "C:\rustdesk.msi"
+            Start-Process -FilePath "msiexec.exe" -ArgumentList "/i C:\rustdesk.msi /qn /norestart" -Wait
+            Start-Sleep -Seconds 5
+          }
 
       - name: Spuštění Tailscale se stejnou IP
         env:
