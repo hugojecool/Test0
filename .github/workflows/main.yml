@@ -37,13 +37,17 @@ jobs:
             throw 'Chyba: Přidejte RUSTDESK_PASSWORD (alespoň 8 znaků) do Secrets.'
           }
 
-      - name: Příprava složek pro trvalá data
+      - name: Příprava složek a tlačítka pro uložení
         run: |
           New-Item -ItemType Directory -Force -Path "C:\MojeData" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\CloudBackup" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\ProgramData\Tailscale" | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
+
+          # Vytvoření souboru na Ploše pro bezpečné ukončení a uložení
+          $batContent = "@echo off`r`necho Ukladam data a vypinam Cloud PC...`r`necho stop > C:\stop.txt`r`ntimeout /t 3 >nul"
+          Set-Content -Path "C:\Users\Public\Desktop\ULOZIT_A_VYPNOUT.bat" -Value $batContent -Encoding ASCII
 
       - name: Obnovení dat z mezipaměti (Cache)
         id: cache-restore
@@ -110,10 +114,15 @@ jobs:
         env:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
+          if (Test-Path "C:\stop.txt") { Remove-Item "C:\stop.txt" -Force }
           $endTime = (Get-Date).AddMinutes([int]$env:MINUTES)
-          Write-Host "Virtuální PC poběží $($env:MINUTES) minut. Pro ukončení a uložení dat klikněte jednou na Cancel workflow."
+          Write-Host "Virtuální PC běží. Pro ukončení a uložení klikněte na Ploše na ULOZIT_A_VYPNOUT.bat"
           while ((Get-Date) -lt $endTime) {
-            Start-Sleep -Seconds 5
+            if (Test-Path "C:\stop.txt") {
+              Write-Host "Byl zjištěn požadavek na ukončení a uložení!"
+              break
+            }
+            Start-Sleep -Seconds 3
           }
 
       - name: Příprava na uložení (zavření prohlížečů a Tailscale)
@@ -127,7 +136,7 @@ jobs:
           net stop Tailscale 2>$null
           Start-Sleep -Seconds 2
 
-          Write-Host "Promazávám zbytečnou cache prohlížečů pro rychlé uložení..."
+          Write-Host "Promazávám zbytečnou cache prohlížečů..."
           Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
           Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
 
