@@ -198,8 +198,3 @@ jobs:
         with:
           path: C:\CloudBackup
           key: cloud-pc-data-${{ github.run_id }}
-Run $ErrorActionPreference = "Continue" 
-
-The password does not meet the password policy requirements. Check the minimum password length, password complexity and password history requirements. 
-
-More help is available by typing NET HELPMSG 2245.
