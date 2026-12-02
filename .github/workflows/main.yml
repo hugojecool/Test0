@@ -59,9 +59,9 @@ jobs:
 
       - name: Instalace Tailscale a RustDesk
         run: |
-          Write-Host "Instaluji Tailscale a RustDesk..."
-          winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id RustDesk.RustDesk -e --silent --accept-package-agreements --accept-source-agreements
+          Write-Host "Instaluji Tailscale a RustDesk přes Chocolatey..."
+          choco install tailscale -y --no-progress
+          choco install rustdesk -y --no-progress
 
       - name: Spuštění Tailscale se stejnou IP
         env:
@@ -101,9 +101,9 @@ jobs:
           Write-Host "==================================================" -ForegroundColor Green
 
           "### Údaje pro připojení k Cloud PC" >> $env:GITHUB_STEP_SUMMARY
-          "- **Tailscale IP:** \`$env:TAILSCALE_IP\`" >> $env:GITHUB_STEP_SUMMARY
-          "- **RustDesk ID:** \`$rdId\`" >> $env:GITHUB_STEP_SUMMARY
-          "- **Trvalá data:** \`C:\MojeData\` + profily Chrome/Edge" >> $env:GITHUB_STEP_SUMMARY
+          "- **Tailscale IP:** ``$env:TAILSCALE_IP``" >> $env:GITHUB_STEP_SUMMARY
+          "- **RustDesk ID:** ``$rdId``" >> $env:GITHUB_STEP_SUMMARY
+          "- **Trvalá data:** ``C:\MojeData`` + profily Chrome/Edge" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Běh relace (udržování PC zapnutého)
         env:
