@@ -69,13 +69,11 @@ jobs:
         run: |
           $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
           
-          # Povolení ovládání Tailscale pro uživatele runneradmin (řeší chybu 401 Unauthorized)
           Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           Start-Service -Name "Tailscale"
           Start-Sleep -Seconds 3
           
-          # Spuštění jako SYSTEM přes naplánovanou úlohu, aby prošlo první přihlášení
           $action = New-ScheduledTaskAction -Execute $tsExe -Argument "up --auth-key=`"$env:TS_KEY`" --hostname=`"github-cloud-pc`" --operator=`"$env:USERNAME`" --unattended"
           Register-ScheduledTask -TaskName "TailscaleUp" -Action $action -User "SYSTEM" -Force | Out-Null
           Start-ScheduledTask -TaskName "TailscaleUp"
@@ -89,27 +87,26 @@ jobs:
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
+          $ErrorActionPreference = "Continue"
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
           
           # Povolení RustDesku ve Windows Firewallu
-          New-NetFirewallRule -DisplayName "RustDesk All" -Direction Inbound -Program $rdExe -Action Allow -ErrorAction SilentlyContinue
-          New-NetFirewallRule -DisplayName "RustDesk Ports TCP" -Direction Inbound -LocalPort 21115-21119 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue
-          New-NetFirewallRule -DisplayName "RustDesk Ports UDP" -Direction Inbound -LocalPort 21116 -Protocol UDP -Action Allow -ErrorAction SilentlyContinue
+          New-NetFirewallRule -DisplayName "RustDesk All" -Direction Inbound -Program $rdExe -Action Allow -ErrorAction SilentlyContinue | Out-Null
+          New-NetFirewallRule -DisplayName "RustDesk Ports TCP" -Direction Inbound -LocalPort 21115-21119 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
+          New-NetFirewallRule -DisplayName "RustDesk Ports UDP" -Direction Inbound -LocalPort 21116 -Protocol UDP -Action Allow -ErrorAction SilentlyContinue | Out-Null
 
           # Zapnutí Vzdálené plochy (RDP) na stejném hesle
-          net user runneradmin "$env:RD_PASSWORD"
+          net user runneradmin "$env:RD_PASSWORD" | Out-Null
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
 
-          # Správná instalace a spuštění systémové služby RustDesk
-          & $rdExe --install-service
-          Start-Sleep -Seconds 5
-          & $rdExe --config "direct-server=Y"
-          & $rdExe --password "$env:RD_PASSWORD"
+          # Spuštění procesů RustDesku bez čekání na GUI stdout (řeší pád Flutteru)
+          Start-Process -FilePath $rdExe -ArgumentList "--install-service" -WindowStyle Hidden -Wait
+          Start-Sleep -Seconds 3
+          Start-Process -FilePath $rdExe -ArgumentList "--config", "direct-server=Y" -WindowStyle Hidden -Wait
+          Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -WindowStyle Hidden -Wait
           Restart-Service -Name "RustDesk" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 5
-          
-          $rdId = (& $rdExe --get-id) -join ""
+          Start-Sleep -Seconds 3
           
           # Vytvoření zástupce pro trvalou složku na Plochu
           $WshShell = New-Object -comObject WScript.Shell
@@ -120,17 +117,17 @@ jobs:
           Write-Host "==================================================" -ForegroundColor Green
           Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ" -ForegroundColor Green
           Write-Host "Tailscale IP adresa : $env:TAILSCALE_IP" -ForegroundColor Cyan
-          Write-Host "RustDesk ID         : $rdId" -ForegroundColor Cyan
           Write-Host "RDP Uživatel        : runneradmin" -ForegroundColor Yellow
           Write-Host "Heslo (RustDesk/RDP): (vaše RUSTDESK_PASSWORD)" -ForegroundColor Yellow
           Write-Host "Složka pro data     : C:\MojeData (zástupce na Ploše)" -ForegroundColor Yellow
           Write-Host "==================================================" -ForegroundColor Green
 
           "### Údaje pro připojení k Cloud PC" >> $env:GITHUB_STEP_SUMMARY
-          "- **Tailscale IP:** ``$env:TAILSCALE_IP``" >> $env:GITHUB_STEP_SUMMARY
-          "- **RustDesk ID:** ``$rdId``" >> $env:GITHUB_STEP_SUMMARY
+          "- **Tailscale IP (pro RustDesk i RDP):** ``$env:TAILSCALE_IP``" >> $env:GITHUB_STEP_SUMMARY
           "- **RDP přihlášení:** uživatel ``runneradmin`` + vaše ``RUSTDESK_PASSWORD``" >> $env:GITHUB_STEP_SUMMARY
           "- **Trvalá data:** ``C:\MojeData`` + profily Chrome/Edge" >> $env:GITHUB_STEP_SUMMARY
+          
+          exit 0
 
       - name: Běh relace (udržování PC zapnutého)
         env:
