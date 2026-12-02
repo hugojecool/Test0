@@ -90,6 +90,12 @@ jobs:
           $ErrorActionPreference = "Continue"
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
           
+          # Vypnutí kontroly složitosti hesla ve Windows (aby prošlo např. 123123123123)
+          secedit /export /cfg C:\secpol.cfg | Out-Null
+          (Get-Content C:\secpol.cfg).Replace("PasswordComplexity = 1", "PasswordComplexity = 0") | Set-Content C:\secpol.cfg
+          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
+          Remove-Item C:\secpol.cfg -Force -ErrorAction SilentlyContinue
+
           # Povolení RustDesku ve Windows Firewallu
           New-NetFirewallRule -DisplayName "RustDesk All" -Direction Inbound -Program $rdExe -Action Allow -ErrorAction SilentlyContinue | Out-Null
           New-NetFirewallRule -DisplayName "RustDesk Ports TCP" -Direction Inbound -LocalPort 21115-21119 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
@@ -100,7 +106,7 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
 
-          # Spuštění procesů RustDesku bez čekání na GUI stdout (řeší pád Flutteru)
+          # Spuštění procesů RustDesku bez čekání na GUI stdout
           Start-Process -FilePath $rdExe -ArgumentList "--install-service" -WindowStyle Hidden -Wait
           Start-Sleep -Seconds 3
           Start-Process -FilePath $rdExe -ArgumentList "--config", "direct-server=Y" -WindowStyle Hidden -Wait
@@ -118,13 +124,13 @@ jobs:
           Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ" -ForegroundColor Green
           Write-Host "Tailscale IP adresa : $env:TAILSCALE_IP" -ForegroundColor Cyan
           Write-Host "RDP Uživatel        : runneradmin" -ForegroundColor Yellow
-          Write-Host "Heslo (RustDesk/RDP): (vaše RUSTDESK_PASSWORD)" -ForegroundColor Yellow
+          Write-Host "Heslo (RustDesk/RDP): $env:RD_PASSWORD" -ForegroundColor Yellow
           Write-Host "Složka pro data     : C:\MojeData (zástupce na Ploše)" -ForegroundColor Yellow
           Write-Host "==================================================" -ForegroundColor Green
 
           "### Údaje pro připojení k Cloud PC" >> $env:GITHUB_STEP_SUMMARY
           "- **Tailscale IP (pro RustDesk i RDP):** ``$env:TAILSCALE_IP``" >> $env:GITHUB_STEP_SUMMARY
-          "- **RDP přihlášení:** uživatel ``runneradmin`` + vaše ``RUSTDESK_PASSWORD``" >> $env:GITHUB_STEP_SUMMARY
+          "- **RDP přihlášení:** uživatel ``runneradmin`` + heslo ``$env:RD_PASSWORD``" >> $env:GITHUB_STEP_SUMMARY
           "- **Trvalá data:** ``C:\MojeData`` + profily Chrome/Edge" >> $env:GITHUB_STEP_SUMMARY
           
           exit 0
