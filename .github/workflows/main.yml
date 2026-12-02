@@ -40,165 +40,109 @@ jobs:
       - name: Příprava složek pro trvalá data
         run: |
           New-Item -ItemType Directory -Force -Path "C:\MojeData" | Out-Null
+          New-Item -ItemType Directory -Force -Path "C:\CloudBackup" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\ProgramData\Tailscale" | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
 
-      - name: Obnovení dat, prohlížeče a Tailscale IP z mezipaměti
+      - name: Obnovení dat z mezipaměti (Cache)
         id: cache-restore
         uses: actions/cache/restore@v4
         with:
-          path: |
-            C:\MojeData
-            C:\ProgramData\Tailscale
-            ~\AppData\Local\Google\Chrome\User Data
-            ~\AppData\Local\Microsoft\Edge\User Data
-          key: cloud-pc-full-${{ github.run_id }}
+          path: C:\CloudBackup
+          key: cloud-pc-data-${{ github.run_id }}
           restore-keys: |
-            cloud-pc-full-
+            cloud-pc-data-
+
+      - name: Rozbalení obnovených dat
+        if: steps.cache-restore.outputs.cache-hit == 'true' || hashFiles('C:\CloudBackup\*.zip') != ''
+        run: |
+          if (Test-Path "C:\CloudBackup\mojedata.zip") {
+            Expand-Archive -Path "C:\CloudBackup\mojedata.zip" -DestinationPath "C:\MojeData" -Force
+          }
+          if (Test-Path "C:\CloudBackup\tailscale.zip") {
+            Expand-Archive -Path "C:\CloudBackup\tailscale.zip" -DestinationPath "C:\ProgramData\Tailscale" -Force
+          }
+          if (Test-Path "C:\CloudBackup\chrome.zip") {
+            Expand-Archive -Path "C:\CloudBackup\chrome.zip" -DestinationPath "$env:LOCALAPPDATA\Google\Chrome\User Data" -Force
+          }
+          if (Test-Path "C:\CloudBackup\edge.zip") {
+            Expand-Archive -Path "C:\CloudBackup\edge.zip" -DestinationPath "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Force
+          }
 
       - name: Instalace Tailscale a RustDesk
         run: |
-          Write-Host "Instaluji Tailscale a RustDesk přes Chocolatey..."
-          choco install tailscale -y --no-progress
-          choco install rustdesk -y --no-progress
+          choco install tailscale rustdesk.portable -y --no-progress
 
       - name: Spuštění Tailscale se stejnou IP
         env:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           $ErrorActionPreference = "Continue"
-          $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
-          
-          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
-          Start-Service -Name "Tailscale"
+          net start Tailscale 2>$null
           Start-Sleep -Seconds 3
-          
-          $action = New-ScheduledTaskAction -Execute $tsExe -Argument "up --auth-key=`"$env:TS_KEY`" --hostname=`"github-cloud-pc`" --operator=`"$env:USERNAME`" --unattended --reset"
-          Register-ScheduledTask -TaskName "TailscaleUp" -Action $action -User "SYSTEM" -Force | Out-Null
-          Start-ScheduledTask -TaskName "TailscaleUp"
-          
-          # Bezpečné čekání na přidělení Tailscale IP (až 40 sekund)
-          $ip = ""
-          for ($i = 0; $i -lt 20; $i++) {
-            Start-Sleep -Seconds 2
-            $rawIp = & $tsExe ip -4 2>$null
-            if ($null -ne $rawIp) {
-              $ip = ($rawIp | Out-String).Trim()
-              if ($ip -match "^100\.") { break }
-            }
-          }
-          Unregister-ScheduledTask -TaskName "TailscaleUp" -Confirm:$false -ErrorAction SilentlyContinue
-          
-          if (-not ($ip -match "^100\.")) {
-            & $tsExe status
-            throw "Chyba: Tailscale nezískal platnou IP adresu. Zkontroluj platnost TAILSCALE_AUTH_KEY (může být expirovaný nebo jednorázový)."
-          }
-
-          # Nastavení Tailscale sítě na Private, aby Windows Firewall neblokoval RDP/RustDesk
-          Get-NetConnectionProfile | Where-Object { $_.InterfaceAlias -like "*Tailscale*" } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
-
-          echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended
 
       - name: Konfigurace RustDesk, RDP a zobrazení údajů
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $ErrorActionPreference = "Continue"
-          $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
-          
-          # 1. Vypnutí kontroly složitosti hesla ve Windows
-          secedit /export /cfg C:\secpol.cfg | Out-Null
-          (Get-Content C:\secpol.cfg).Replace("PasswordComplexity = 1", "PasswordComplexity = 0") | Set-Content C:\secpol.cfg
-          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
-          Remove-Item C:\secpol.cfg -Force -ErrorAction SilentlyContinue
+          # Povolení RDP a nastavení hesla pro runneradmin
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          net user runneradmin "$env:RD_PASSWORD"
 
-          # 2. Nastavení hesla a zapnutí Vzdálené plochy (RDP)
-          net user runneradmin "$env:RD_PASSWORD" | Out-Null
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
-          New-NetFirewallRule -DisplayName "RDP Tailscale" -Direction Inbound -LocalPort 3389 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
-          Restart-Service -Name "TermService" -Force -ErrorAction SilentlyContinue
-
-          # 3. Povolení RustDesku ve Windows Firewallu
-          New-NetFirewallRule -DisplayName "RustDesk All" -Direction Inbound -Program $rdExe -Action Allow -ErrorAction SilentlyContinue | Out-Null
-          New-NetFirewallRule -DisplayName "RustDesk Ports TCP" -Direction Inbound -LocalPort 21115-21119 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
-          New-NetFirewallRule -DisplayName "RustDesk Ports UDP" -Direction Inbound -LocalPort 21116 -Protocol UDP -Action Allow -ErrorAction SilentlyContinue | Out-Null
-
-          # 4. Instalace služby RustDesk a vynucení přímého IP připojení v konfiguraci
-          Start-Process -FilePath $rdExe -ArgumentList "--install-service" -WindowStyle Hidden
-          Start-Sleep -Seconds 5
-          Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -WindowStyle Hidden
-          Start-Sleep -Seconds 2
-
-          $configPaths = @(
-            "$env:APPDATA\RustDesk\config",
-            "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config"
-          )
-          foreach ($dir in $configPaths) {
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            $tomlFile = Join-Path $dir "RustDesk2.toml"
-            if (Test-Path $tomlFile) {
-              $content = Get-Content $tomlFile -Raw
-              if ($content -match "direct-server") {
-                $content = $content -replace "direct-server\s*=\s*'.*'", "direct-server = 'Y'"
-              } else {
-                $content += "`ndirect-server = 'Y'`n"
-              }
-              Set-Content -Path $tomlFile -Value $content -Encoding UTF8
-            } else {
-              Set-Content -Path $tomlFile -Value "direct-server = 'Y'`n" -Encoding UTF8
-            }
+          # Nastavení RustDesk hesla
+          $rdPath = (Get-Command rustdesk.exe -ErrorAction SilentlyContinue).Source
+          if ($rdPath) {
+            Start-Process -FilePath $rdPath -ArgumentList "--password", "$env:RD_PASSWORD" -NoNewWindow
           }
 
-          # Restart služby a spuštění RustDesku
-          Get-Process -Name "rustdesk" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
-          Restart-Service -Name "RustDesk" -Force -ErrorAction SilentlyContinue
-          Start-Process -FilePath $rdExe
-          Start-Sleep -Seconds 3
-          
-          # Vytvoření zástupce pro trvalou složku na Plochu
-          $WshShell = New-Object -comObject WScript.Shell
-          $Shortcut = $WshShell.CreateShortcut("$env:USERPROFILE\Desktop\MojeData (Trvalé).lnk")
-          $Shortcut.TargetPath = "C:\MojeData"
-          $Shortcut.Save()
-
-          Write-Host "==================================================" -ForegroundColor Green
-          Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ" -ForegroundColor Green
-          Write-Host "Tailscale IP adresa : $env:TAILSCALE_IP" -ForegroundColor Cyan
-          Write-Host "RDP Uživatel        : runneradmin" -ForegroundColor Yellow
-          Write-Host "Heslo (RustDesk/RDP): $env:RD_PASSWORD" -ForegroundColor Yellow
-          Write-Host "==================================================" -ForegroundColor Green
-
-          "### Údaje pro připojení k Cloud PC" >> $env:GITHUB_STEP_SUMMARY
-          "- **Tailscale IP (pro RustDesk i RDP):** ``$env:TAILSCALE_IP``" >> $env:GITHUB_STEP_SUMMARY
-          "- **RDP přihlášení:** uživatel ``runneradmin`` + heslo ``$env:RD_PASSWORD``" >> $env:GITHUB_STEP_SUMMARY
-          "- **Trvalá data:** ``C:\MojeData`` + profily Chrome/Edge" >> $env:GITHUB_STEP_SUMMARY
+          $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          Write-Host "====================================================="
+          Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ"
+          Write-Host "Tailscale IP adresa : $tsIP"
+          Write-Host "RDP Uživatel        : runneradmin"
+          Write-Host "Heslo (RustDesk/RDP): ***"
+          Write-Host "====================================================="
 
       - name: Běh relace (udržování PC zapnutého)
         env:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
           $seconds = [int]$env:MINUTES * 60
-          Write-Host "Virtuální PC poběží $env:MINUTES minut. Pro ukončení a uložení dat klikněte na Cancel workflow."
+          Write-Host "Virtuální PC poběží $($env:MINUTES) minut. Pro ukončení a uložení dat klikněte na Cancel workflow."
           Start-Sleep -Seconds $seconds
 
       - name: Příprava na uložení (zavření prohlížečů a Tailscale)
         if: always()
         run: |
-          Stop-Process -Name "chrome" -Force -ErrorAction SilentlyContinue
-          Stop-Process -Name "msedge" -Force -ErrorAction SilentlyContinue
-          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
+          $ErrorActionPreference = "SilentlyContinue"
+          Write-Host "Ukončuji prohlížeče a Tailscale..."
+          Stop-Process -Name "chrome", "msedge", "rustdesk" -Force
+          Stop-Service -Name "Tailscale" -Force
           Start-Sleep -Seconds 3
+
+          Write-Host "Balím data do C:\CloudBackup..."
+          Remove-Item "C:\CloudBackup\*.zip" -Force
+
+          if (Test-Path "C:\MojeData\*") {
+            Compress-Archive -Path "C:\MojeData\*" -DestinationPath "C:\CloudBackup\mojedata.zip" -CompressionLevel Fastest -Force
+          }
+          if (Test-Path "C:\ProgramData\Tailscale\*") {
+            Compress-Archive -Path "C:\ProgramData\Tailscale\*" -DestinationPath "C:\CloudBackup\tailscale.zip" -CompressionLevel Fastest -Force
+          }
+          if (Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data\*") {
+            Compress-Archive -Path "$env:LOCALAPPDATA\Google\Chrome\User Data\*" -DestinationPath "C:\CloudBackup\chrome.zip" -CompressionLevel Fastest -Force
+          }
+          if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*") {
+            Compress-Archive -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*" -DestinationPath "C:\CloudBackup\edge.zip" -CompressionLevel Fastest -Force
+          }
 
       - name: Uložení dat, prohlížeče a IP do mezipaměti (Cache)
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: |
-            C:\MojeData
-            C:\ProgramData\Tailscale
-            ~\AppData\Local\Google\Chrome\User Data
+          path: C:\CloudBackup
+          key: cloud-pc-data-${{ github.run_id }}
