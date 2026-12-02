@@ -90,7 +90,7 @@ jobs:
           $ErrorActionPreference = "Continue"
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
           
-          # Vypnutí kontroly složitosti hesla ve Windows (aby prošlo např. 123123123123)
+          # Vypnutí kontroly složitosti hesla ve Windows
           secedit /export /cfg C:\secpol.cfg | Out-Null
           (Get-Content C:\secpol.cfg).Replace("PasswordComplexity = 1", "PasswordComplexity = 0") | Set-Content C:\secpol.cfg
           secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
@@ -106,12 +106,19 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
 
-          # Spuštění procesů RustDesku bez čekání na GUI stdout
-          Start-Process -FilePath $rdExe -ArgumentList "--install-service" -WindowStyle Hidden -Wait
-          Start-Sleep -Seconds 3
-          Start-Process -FilePath $rdExe -ArgumentList "--config", "direct-server=Y" -WindowStyle Hidden -Wait
-          Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -WindowStyle Hidden -Wait
-          Restart-Service -Name "RustDesk" -Force -ErrorAction SilentlyContinue
+          # Konfigurace RustDesku bez zablokování (-Wait odstraněno)
+          Start-Process -FilePath $rdExe -ArgumentList "--install-service" -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+          Start-Process -FilePath $rdExe -ArgumentList "--config", "direct-server=Y" -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          
+          # Ukončení případných visících instalačních procesů a spuštění hlavního RustDesku
+          Get-Process -Name "rustdesk" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Start-Service -Name "RustDesk" -ErrorAction SilentlyContinue
+          Start-Process -FilePath $rdExe
           Start-Sleep -Seconds 3
           
           # Vytvoření zástupce pro trvalou složku na Plochu
@@ -132,8 +139,6 @@ jobs:
           "- **Tailscale IP (pro RustDesk i RDP):** ``$env:TAILSCALE_IP``" >> $env:GITHUB_STEP_SUMMARY
           "- **RDP přihlášení:** uživatel ``runneradmin`` + heslo ``$env:RD_PASSWORD``" >> $env:GITHUB_STEP_SUMMARY
           "- **Trvalá data:** ``C:\MojeData`` + profily Chrome/Edge" >> $env:GITHUB_STEP_SUMMARY
-          
-          exit 0
 
       - name: Běh relace (udržování PC zapnutého)
         env:
