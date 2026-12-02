@@ -89,33 +89,35 @@ jobs:
           & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --reset
           Start-Sleep -Seconds 2
 
-      - name: Konfigurace RDP, virtuální plochy a RustDesk
+      - name: Konfigurace obrazovky, RDP a RustDesk
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $ErrorActionPreference = "Continue"
           
-          # 1. Vypnutí složitosti hesla a nastavení hesla pro runneradmin
+          # 1. Vypnutí požadavku na složité heslo a nastavení hesla pro runneradmin
           secedit /export /cfg C:\secpol.cfg
           (Get-Content C:\secpol.cfg) -replace "PasswordComplexity = 1", "PasswordComplexity = 0" | Set-Content C:\secpol.cfg
           secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
           Remove-Item C:\secpol.cfg -Force
+          net user runneradmin "$env:RD_PASSWORD"
 
+          # 2. Povolení RDP
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          net user runneradmin "$env:RD_PASSWORD"
 
-          # 2. Vytvoření aktivní grafické relace (aby RustDesk měl obraz a nevisel na "Připojování")
-          cmdkey /generic:TERMSRV/127.0.0.2 /user:runneradmin /pass:"$env:RD_PASSWORD"
-          Start-Process mstsc.exe -ArgumentList "/v:127.0.0.2 /w:1920 /h:1080"
-          Start-Sleep -Seconds 5
+          # 3. Připojení aktuální relace na konzoli (vytvoří reálnou plochu pro RustDesk)
+          $sessionId = (query session | Select-String "runneradmin").ToString().Trim().Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[2]
+          if ($sessionId) {
+            tscon $sessionId /dest:console 2>$null
+          }
 
-          # 3. Povolení všech portů RustDesk ve Firewallu
-          New-NetFirewallRule -DisplayName "RustDesk All TCP" -Direction Inbound -Protocol TCP -LocalPort 21114-21119 -Action Allow | Out-Null
-          New-NetFirewallRule -DisplayName "RustDesk All UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow | Out-Null
+          # 4. Povolení všech portů RustDesk ve Firewallu
+          New-NetFirewallRule -DisplayName "RustDesk TCP" -Direction Inbound -Protocol TCP -LocalPort 21114-21119 -Action Allow | Out-Null
+          New-NetFirewallRule -DisplayName "RustDesk UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow | Out-Null
 
-          # 4. Zápis konfigurace přímého IP připojení pro službu RustDesk i uživatele
+          # 5. Zápis přímého IP připojení do všech složek RustDesku
           $rdConfigs = @(
             "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config",
             "C:\Users\runneradmin\AppData\Roaming\RustDesk\config",
@@ -123,7 +125,7 @@ jobs:
           )
           foreach ($dir in $rdConfigs) {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            Set-Content -Path "$dir\RustDesk2.toml" -Value "direct-server = 'Y'`ndirect-access-port = '21118'"
+            Set-Content -Path "$dir\RustDesk2.toml" -Value "direct-server = 'Y'"
           }
 
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
@@ -133,15 +135,16 @@ jobs:
             Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -NoNewWindow
             Start-Sleep -Seconds 3
             net start RustDesk 2>$null
+            # Spuštění i samotného okna RustDesku na plochu
+            Start-Process -FilePath $rdExe
+            Start-Sleep -Seconds 3
           }
 
           $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
           Write-Host "====================================================="
           Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ"
-          Write-Host "Tailscale IP adresa : $tsIP"
-          Write-Host "RustDesk adresa     : ${tsIP}:21118"
-          Write-Host "RDP Uživatel        : runneradmin"
-          Write-Host "Heslo               : (vaše RUSTDESK_PASSWORD)"
+          Write-Host "Zadej do RustDesku POUZE tuto IP: $tsIP"
+          Write-Host "Heslo                          : (vaše RUSTDESK_PASSWORD)"
           Write-Host "====================================================="
 
       - name: Běh relace (udržování PC zapnutého)
