@@ -74,13 +74,26 @@ jobs:
           Start-Service -Name "Tailscale"
           Start-Sleep -Seconds 3
           
-          $action = New-ScheduledTaskAction -Execute $tsExe -Argument "up --auth-key=`"$env:TS_KEY`" --hostname=`"github-cloud-pc`" --operator=`"$env:USERNAME`" --unattended"
+          $action = New-ScheduledTaskAction -Execute $tsExe -Argument "up --auth-key=`"$env:TS_KEY`" --hostname=`"github-cloud-pc`" --operator=`"$env:USERNAME`" --unattended --reset"
           Register-ScheduledTask -TaskName "TailscaleUp" -Action $action -User "SYSTEM" -Force | Out-Null
           Start-ScheduledTask -TaskName "TailscaleUp"
-          Start-Sleep -Seconds 8
+          
+          # Čekání na skutečné přidělení Tailscale IP (až 30 sekund)
+          $ip = ""
+          for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Seconds 2
+            $ip = (& $tsExe ip -4 2>$null).Trim()
+            if ($ip -match "^100\.") { break }
+          }
           Unregister-ScheduledTask -TaskName "TailscaleUp" -Confirm:$false -ErrorAction SilentlyContinue
+          
+          if (-not ($ip -match "^100\.")) {
+            throw "Chyba: Tailscale nezískal platnou IP adresu. Zkontroluj TAILSCALE_AUTH_KEY."
+          }
 
-          $ip = & $tsExe ip -4
+          # Nastavení Tailscale sítě na Private, aby Windows Firewall neblokoval RDP/RustDesk
+          Get-NetConnectionProfile | Where-Object { $_.InterfaceAlias -like "*Tailscale*" } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
+
           echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
 
       - name: Konfigurace RustDesk, RDP a zobrazení údajů
@@ -90,34 +103,56 @@ jobs:
           $ErrorActionPreference = "Continue"
           $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
           
-          # Vypnutí kontroly složitosti hesla ve Windows
+          # 1. Vypnutí kontroly složitosti hesla ve Windows
           secedit /export /cfg C:\secpol.cfg | Out-Null
           (Get-Content C:\secpol.cfg).Replace("PasswordComplexity = 1", "PasswordComplexity = 0") | Set-Content C:\secpol.cfg
           secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY | Out-Null
           Remove-Item C:\secpol.cfg -Force -ErrorAction SilentlyContinue
 
-          # Povolení RustDesku ve Windows Firewallu
+          # 2. Nastavení hesla a zapnutí Vzdálené plochy (RDP)
+          net user runneradmin "$env:RD_PASSWORD" | Out-Null
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
+          New-NetFirewallRule -DisplayName "RDP Tailscale" -Direction Inbound -LocalPort 3389 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
+          Restart-Service -Name "TermService" -Force -ErrorAction SilentlyContinue
+
+          # 3. Povolení RustDesku ve Windows Firewallu
           New-NetFirewallRule -DisplayName "RustDesk All" -Direction Inbound -Program $rdExe -Action Allow -ErrorAction SilentlyContinue | Out-Null
           New-NetFirewallRule -DisplayName "RustDesk Ports TCP" -Direction Inbound -LocalPort 21115-21119 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
           New-NetFirewallRule -DisplayName "RustDesk Ports UDP" -Direction Inbound -LocalPort 21116 -Protocol UDP -Action Allow -ErrorAction SilentlyContinue | Out-Null
 
-          # Zapnutí Vzdálené plochy (RDP) na stejném hesle
-          net user runneradmin "$env:RD_PASSWORD" | Out-Null
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
-
-          # Konfigurace RustDesku bez zablokování (-Wait odstraněno)
+          # 4. Instalace služby RustDesk a vynucení přímého IP připojení v konfiguraci
           Start-Process -FilePath $rdExe -ArgumentList "--install-service" -WindowStyle Hidden
           Start-Sleep -Seconds 5
-          Start-Process -FilePath $rdExe -ArgumentList "--config", "direct-server=Y" -WindowStyle Hidden
-          Start-Sleep -Seconds 2
           Start-Process -FilePath $rdExe -ArgumentList "--password", "$env:RD_PASSWORD" -WindowStyle Hidden
           Start-Sleep -Seconds 2
-          
-          # Ukončení případných visících instalačních procesů a spuštění hlavního RustDesku
+
+          # Zápis direct-server = 'Y' přímo do konfiguračních souborů RustDesku (pro uživatele i službu)
+          $configPaths = @(
+            "$env:APPDATA\RustDesk\config",
+            "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config"
+          )
+          foreach ($dir in $configPaths) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $tomlFile = Join-Path $dir "RustDesk2.toml"
+            if (Test-Path $tomlFile) {
+              $content = Get-Content $tomlFile -Raw
+              if ($content -match "direct-server") {
+                $content = $content -replace "direct-server\s*=\s*'.*'", "direct-server = 'Y'"
+              } else {
+                $content += "`ndirect-server = 'Y'`n"
+              }
+              Set-Content -Path $tomlFile -Value $content -Encoding UTF8
+            } else {
+              Set-Content -Path $tomlFile -Value "direct-server = 'Y'`n" -Encoding UTF8
+            }
+          }
+
+          # Restart služby a spuštění RustDesku
           Get-Process -Name "rustdesk" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          Start-Service -Name "RustDesk" -ErrorAction SilentlyContinue
+          Restart-Service -Name "RustDesk" -Force -ErrorAction SilentlyContinue
           Start-Process -FilePath $rdExe
           Start-Sleep -Seconds 3
           
@@ -132,7 +167,6 @@ jobs:
           Write-Host "Tailscale IP adresa : $env:TAILSCALE_IP" -ForegroundColor Cyan
           Write-Host "RDP Uživatel        : runneradmin" -ForegroundColor Yellow
           Write-Host "Heslo (RustDesk/RDP): $env:RD_PASSWORD" -ForegroundColor Yellow
-          Write-Host "Složka pro data     : C:\MojeData (zástupce na Ploše)" -ForegroundColor Yellow
           Write-Host "==================================================" -ForegroundColor Green
 
           "### Údaje pro připojení k Cloud PC" >> $env:GITHUB_STEP_SUMMARY
