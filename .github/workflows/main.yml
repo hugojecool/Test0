@@ -1,4 +1,4 @@
-name: Windows Cloud PC (Stálá IP, Data a Prohlížeč)
+name: Windows Cloud PC (Tailscale + RustDesk + Data)
 
 on:
   workflow_dispatch:
@@ -23,11 +23,15 @@ jobs:
       - name: Kontrola nastavení a tajných klíčů
         env:
           MINUTES: ${{ inputs.session_minutes }}
+          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $minutes = 0
           if (-not [int]::TryParse($env:MINUTES, [ref]$minutes) -or $minutes -lt 15 -or $minutes -gt 300) {
             throw 'Chyba: Délka běhu musí být číslo mezi 15 a 300.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
+            throw 'Chyba: Chybí TAILSCALE_AUTH_KEY v GitHub Secrets.'
           }
           $pwd = $env:RD_PASSWORD
           $categories = 0
@@ -37,7 +41,7 @@ jobs:
           if ($pwd -match '[^a-zA-Z0-9]') { $categories++ }
 
           if ([string]::IsNullOrWhiteSpace($pwd) -or $pwd.Length -lt 8 -or $categories -lt 3) {
-            throw 'Chyba: RUSTDESK_PASSWORD musí mít alespoň 8 znaků a kombinaci velkých/malých písmen, číslic a znaků.'
+            throw 'Chyba: RUSTDESK_PASSWORD musí mít alespoň 8 znaků a obsahovat kombinaci velkých/malých písmen, číslic a znaků.'
           }
 
       - name: Příprava složek a tlačítka pro uložení
@@ -75,35 +79,54 @@ jobs:
           }
 
       - name: Připojení k Tailscale
-        continue-on-error: true
         uses: tailscale/github-action@v3
         with:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
           hostname: github-cloud-pc
           args: --force-reauth
 
-      - name: Instalace a spuštění RustDesk + RDP
+      - name: Instalace a konfigurace RustDesk + RDP
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           choco install rustdesk -y --no-progress
 
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          
+          # Nastavení hesla pro Windows účet runneradmin
           $securePwd = ConvertTo-SecureString $env:RD_PASSWORD -AsPlainText -Force
           Set-LocalUser -Name "runneradmin" -Password $securePwd
 
+          # Povolení Vzdálené plochy (RDP) jako spolehlivé zálohy
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+          # Povolení portů RustDesk ve Windows Firewallu
+          New-NetFirewallRule -DisplayName "RustDesk TCP" -Direction Inbound -Protocol TCP -LocalPort 21115-21119 -Action Allow -ErrorAction SilentlyContinue | Out-Null
+          New-NetFirewallRule -DisplayName "RustDesk UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow -ErrorAction SilentlyContinue | Out-Null
+
+          # Zapnutí Direct IP Access v konfiguraci RustDesku
+          $configDir = "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config"
+          New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+          Set-Content -Path "$configDir\RustDesk2.toml" -Value "direct-server = 'Y'`ndirect-access-port = '21118'`n" -Encoding ASCII
+
+          # Restart služby RustDesk a nastavení hesla
           $rustdeskExe = "C:\Program Files\RustDesk\rustdesk.exe"
-          if (Test-Path $rustdeskExe) {
-            Start-Process -FilePath $rustdeskExe -ArgumentList "--password", $env:RD_PASSWORD -Wait
-            Start-Sleep -Seconds 3
-            $rdId = & $rustdeskExe --get-id
-            Write-Host "=========================================="
-            Write-Host "RUSTDESK ID: $rdId"
-            Write-Host "TAILSCALE IP: $(tailscale ip -4 2>$null)"
-            Write-Host "=========================================="
-          }
+          Restart-Service -Name "RustDesk" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+          Start-Process -FilePath $rustdeskExe -ArgumentList "--password", $env:RD_PASSWORD -Wait
+          
+          # Spuštění UI RustDesku, aby se aktivoval přenos obrazu
+          Start-Process -FilePath $rustdeskExe
+          Start-Sleep -Seconds 5
+
+          $tsIp = (tailscale ip -4).Trim()
+          $rdId = (& $rustdeskExe --get-id).Trim()
+
+          Write-Host "=========================================================="
+          Write-Host "CLOUD PC JE PRIPRAVENO!"
+          Write-Host "Tailscale IP (zadej do RustDesku): $tsIp"
+          Write-Host "RustDesk ID:                       $rdId"
+          Write-Host "Heslo:                             (tvoje heslo z RUSTDESK_PASSWORD)"
+          Write-Host "=========================================================="
 
       - name: Běh relace (udržování PC zapnutého)
         env:
