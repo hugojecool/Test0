@@ -23,20 +23,12 @@ jobs:
       - name: Kontrola nastavení a tajných klíčů
         env:
           MINUTES: ${{ inputs.session_minutes }}
-          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
           $minutes = 0
           if (-not [int]::TryParse($env:MINUTES, [ref]$minutes) -or $minutes -lt 15 -or $minutes -gt 300) {
             throw 'Chyba: Délka běhu musí být číslo mezi 15 a 300.'
           }
-          if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
-            throw 'Chyba: Přidejte TAILSCALE_AUTH_KEY do Secrets v nastavení repozitáře.'
-          }
-          if (-not $env:TS_KEY.Trim().StartsWith("tskey-auth-")) {
-            throw 'Chyba: TAILSCALE_AUTH_KEY musí začínat na "tskey-auth-". Vygenerujte nový Auth Key v Tailscale.'
-          }
-          
           $pwd = $env:RD_PASSWORD
           $categories = 0
           if ($pwd -cmatch '[A-Z]') { $categories++ }
@@ -45,14 +37,13 @@ jobs:
           if ($pwd -match '[^a-zA-Z0-9]') { $categories++ }
 
           if ([string]::IsNullOrWhiteSpace($pwd) -or $pwd.Length -lt 8 -or $categories -lt 3) {
-            throw 'Chyba: RUSTDESK_PASSWORD musí mít alespoň 8 znaků a obsahovat kombinaci velkých/malých písmen, číslic nebo speciálních znaků.'
+            throw 'Chyba: RUSTDESK_PASSWORD musí mít alespoň 8 znaků a kombinaci velkých/malých písmen, číslic a znaků.'
           }
 
       - name: Příprava složek a tlačítka pro uložení
         run: |
           New-Item -ItemType Directory -Force -Path "C:\MojeData" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\CloudBackup" | Out-Null
-          New-Item -ItemType Directory -Force -Path "C:\ProgramData\Tailscale" | Out-Null
 
           $batContent = "@echo off`r`necho Ukladam data a vypinam Cloud PC...`r`necho stop > C:\stop.txt`r`ntimeout /t 3 >nul"
           Set-Content -Path "C:\Users\Public\Desktop\ULOZIT_A_VYPNOUT.bat" -Value $batContent -Encoding ASCII
@@ -71,12 +62,8 @@ jobs:
         run: |
           if (Test-Path "C:\CloudBackup\backup.zip") {
             Expand-Archive -Path "C:\CloudBackup\backup.zip" -DestinationPath "C:\CloudBackup\Extracted" -Force
-            
             if (Test-Path "C:\CloudBackup\Extracted\MojeData") {
               robocopy "C:\CloudBackup\Extracted\MojeData" "C:\MojeData" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
-            }
-            if (Test-Path "C:\CloudBackup\Extracted\Tailscale") {
-              robocopy "C:\CloudBackup\Extracted\Tailscale" "C:\ProgramData\Tailscale" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
             }
             if (Test-Path "C:\CloudBackup\Extracted\EdgeData") {
               robocopy "C:\CloudBackup\Extracted\EdgeData" "$env:LOCALAPPDATA\Microsoft\Edge\User Data" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
@@ -87,40 +74,20 @@ jobs:
             Remove-Item "C:\CloudBackup\Extracted" -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Instalace Tailscale a RustDesk
-        run: |
-          choco install tailscale rustdesk -y --no-progress
+      - name: Připojení k Tailscale
+        continue-on-error: true
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          hostname: github-cloud-pc
+          args: --force-reauth
 
-      - name: Spuštění Tailscale se stejnou IP
-        env:
-          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
-        run: |
-          $cleanKey = $env:TS_KEY.Trim()
-          Restart-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 5
-
-          # Spuštění tailscale up s tvrdým limitem 30 sekund, aby nikdy nezamrzl
-          $job = Start-Job -ScriptBlock {
-            param($key)
-            & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$key" --hostname="github-cloud-pc" --unattended --force-reauth 2>&1
-          } -ArgumentList $cleanKey
-
-          $completed = Wait-Job $job -Timeout 30
-          $output = Receive-Job $job
-          Remove-Job $job -Force
-
-          if (-not $completed) {
-            Write-Host "Výstup Tailscale před vypršením limitu: $output"
-            throw "Chyba: Tailscale se nestihl připojit do 30 sekund. Zkontrolujte, zda klíč TAILSCALE_AUTH_KEY nevypršel nebo není jednorázový (musí být Reusable)."
-          }
-
-          Write-Host "Tailscale připojen: $output"
-          & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-
-      - name: Konfigurace obrazovky, RDP a RustDesk
+      - name: Instalace a spuštění RustDesk + RDP
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
+          choco install rustdesk -y --no-progress
+
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           
@@ -130,6 +97,12 @@ jobs:
           $rustdeskExe = "C:\Program Files\RustDesk\rustdesk.exe"
           if (Test-Path $rustdeskExe) {
             Start-Process -FilePath $rustdeskExe -ArgumentList "--password", $env:RD_PASSWORD -Wait
+            Start-Sleep -Seconds 3
+            $rdId = & $rustdeskExe --get-id
+            Write-Host "=========================================="
+            Write-Host "RUSTDESK ID: $rdId"
+            Write-Host "TAILSCALE IP: $(tailscale ip -4 2>$null)"
+            Write-Host "=========================================="
           }
 
       - name: Běh relace (udržování PC zapnutého)
@@ -152,7 +125,6 @@ jobs:
           taskkill /F /IM msedge.exe /T 2>$null
           taskkill /F /IM msedgewebview2.exe /T 2>$null
           taskkill /F /IM chrome.exe /T 2>$null
-          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
 
           $staging = "C:\CloudBackup\Staging"
@@ -160,9 +132,6 @@ jobs:
 
           if (Test-Path "C:\MojeData") {
             robocopy "C:\MojeData" "$staging\MojeData" /E /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
-          }
-          if (Test-Path "C:\ProgramData\Tailscale") {
-            robocopy "C:\ProgramData\Tailscale" "$staging\Tailscale" /E /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
           }
           if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data") {
             robocopy "$env:LOCALAPPDATA\Microsoft\Edge\User Data" "$staging\EdgeData" /E /XD "Cache" "Code Cache" "GPUCache" "Service Worker" /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
