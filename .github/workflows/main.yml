@@ -33,8 +33,16 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
             throw 'Chyba: Přidejte TAILSCALE_AUTH_KEY do Secrets v nastavení repozitáře.'
           }
-          if ([string]::IsNullOrWhiteSpace($env:RD_PASSWORD) -or $env:RD_PASSWORD.Length -lt 8) {
-            throw 'Chyba: Přidejte RUSTDESK_PASSWORD (alespoň 8 znaků) do Secrets.'
+          
+          $pwd = $env:RD_PASSWORD
+          $categories = 0
+          if ($pwd -cmatch '[A-Z]') { $categories++ }
+          if ($pwd -cmatch '[a-z]') { $categories++ }
+          if ($pwd -match '[0-9]') { $categories++ }
+          if ($pwd -match '[^a-zA-Z0-9]') { $categories++ }
+
+          if ([string]::IsNullOrWhiteSpace($pwd) -or $pwd.Length -lt 8 -or $categories -lt 3) {
+            throw 'Chyba: RUSTDESK_PASSWORD musí mít alespoň 8 znaků a obsahovat kombinaci velkých/malých písmen, číslic nebo speciálních znaků.'
           }
 
       - name: Příprava složek a tlačítka pro uložení
@@ -42,8 +50,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path "C:\MojeData" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\CloudBackup" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\ProgramData\Tailscale" | Out-Null
-          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
-          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
 
           $batContent = "@echo off`r`necho Ukladam data a vypinam Cloud PC...`r`necho stop > C:\stop.txt`r`ntimeout /t 3 >nul"
           Set-Content -Path "C:\Users\Public\Desktop\ULOZIT_A_VYPNOUT.bat" -Value $batContent -Encoding ASCII
@@ -61,7 +67,23 @@ jobs:
         if: steps.cache-restore.outputs.cache-hit == 'true'
         run: |
           if (Test-Path "C:\CloudBackup\backup.zip") {
-            Expand-Archive -Path "C:\CloudBackup\backup.zip" -DestinationPath "C:\" -Force
+            Expand-Archive -Path "C:\CloudBackup\backup.zip" -DestinationPath "C:\CloudBackup\Extracted" -Force
+            
+            if (Test-Path "C:\CloudBackup\Extracted\MojeData") {
+              Copy-Item "C:\CloudBackup\Extracted\MojeData\*" "C:\MojeData" -Recurse -Force
+            }
+            if (Test-Path "C:\CloudBackup\Extracted\Tailscale") {
+              Copy-Item "C:\CloudBackup\Extracted\Tailscale\*" "C:\ProgramData\Tailscale" -Recurse -Force
+            }
+            if (Test-Path "C:\CloudBackup\Extracted\EdgeData") {
+              New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
+              Copy-Item "C:\CloudBackup\Extracted\EdgeData\*" "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Recurse -Force
+            }
+            if (Test-Path "C:\CloudBackup\Extracted\ChromeData") {
+              New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
+              Copy-Item "C:\CloudBackup\Extracted\ChromeData\*" "$env:LOCALAPPDATA\Google\Chrome\User Data" -Recurse -Force
+            }
+            Remove-Item "C:\CloudBackup\Extracted" -Recurse -Force
           }
 
       - name: Instalace Tailscale a RustDesk
@@ -73,16 +95,14 @@ jobs:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
-
-          $serverState = "C:\ProgramData\Tailscale\server-state.conf"
-          if (Test-Path $serverState) {
-            Remove-Item $serverState -Force
-          }
-
           Start-Service -Name "Tailscale"
           Start-Sleep -Seconds 3
 
-          & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$env:TS_KEY" --unattended --reset
+          if (Test-Path "C:\ProgramData\Tailscale\server-state.conf") {
+            & "C:\Program Files\Tailscale\tailscale.exe" up --unattended
+          } else {
+            & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$env:TS_KEY" --unattended
+          }
           & "C:\Program Files\Tailscale\tailscale.exe" ip -4
 
       - name: Konfigurace obrazovky, RDP a RustDesk
@@ -91,11 +111,13 @@ jobs:
         run: |
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          net user runneradmin "$env:RD_PASSWORD"
+          
+          $securePwd = ConvertTo-SecureString $env:RD_PASSWORD -AsPlainText -Force
+          Set-LocalUser -Name "runneradmin" -Password $securePwd
 
           $rustdeskExe = "C:\Program Files\RustDesk\rustdesk.exe"
           if (Test-Path $rustdeskExe) {
-            Start-Process -FilePath $rustdeskExe -ArgumentList "--password", "$env:RD_PASSWORD" -Wait
+            Start-Process -FilePath $rustdeskExe -ArgumentList "--password", $env:RD_PASSWORD -Wait
           }
 
       - name: Běh relace (udržování PC zapnutého)
@@ -118,10 +140,38 @@ jobs:
           Stop-Process -Name "chrome","msedge" -Force -ErrorAction SilentlyContinue
           Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          $paths = @("C:\MojeData", "C:\ProgramData\Tailscale") | Where-Object { Test-Path $_ }
-          if ($paths.Count -gt 0) {
-            Compress-Archive -Path $paths -DestinationPath "C:\CloudBackup\backup.zip" -Force
+
+          # Promazání dočasné mezipaměti prohlížečů (přihlášení a záložky zůstanou)
+          $cacheFolders = @(
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache",
+            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Code Cache",
+            "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Cache",
+            "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Code Cache"
+          )
+          foreach ($folder in $cacheFolders) {
+            if (Test-Path $folder) { Remove-Item "$folder\*" -Recurse -Force -ErrorAction SilentlyContinue }
           }
+
+          $staging = "C:\CloudBackup\Staging"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+
+          if (Test-Path "C:\MojeData") {
+            Copy-Item "C:\MojeData" "$staging\MojeData" -Recurse -Force
+          }
+          if (Test-Path "C:\ProgramData\Tailscale") {
+            Copy-Item "C:\ProgramData\Tailscale" "$staging\Tailscale" -Recurse -Force
+          }
+          if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data") {
+            Copy-Item "$env:LOCALAPPDATA\Microsoft\Edge\User Data" "$staging\EdgeData" -Recurse -Force
+          }
+          if (Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data") {
+            Copy-Item "$env:LOCALAPPDATA\Google\Chrome\User Data" "$staging\ChromeData" -Recurse -Force
+          }
+
+          if (Get-ChildItem $staging) {
+            Compress-Archive -Path "$staging\*" -DestinationPath "C:\CloudBackup\backup.zip" -Force
+          }
+          Remove-Item $staging -Recurse -Force
 
       - name: Uložení do GitHub Cloud Artifacts (záloha ke stažení)
         if: always()
