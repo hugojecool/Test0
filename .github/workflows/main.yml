@@ -95,7 +95,7 @@ jobs:
           $securePwd = ConvertTo-SecureString $env:RD_PASSWORD -AsPlainText -Force
           Set-LocalUser -Name "runneradmin" -Password $securePwd
 
-          # Povolení Vzdálené plochy (RDP) jako spolehlivé zálohy
+          # Povolení Vzdálené plochy (RDP)
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
@@ -111,15 +111,15 @@ jobs:
           # Restart služby RustDesk a nastavení hesla
           $rustdeskExe = "C:\Program Files\RustDesk\rustdesk.exe"
           Restart-Service -Name "RustDesk" -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 3
+          Start-Sleep -Seconds 4
           Start-Process -FilePath $rustdeskExe -ArgumentList "--password", $env:RD_PASSWORD -Wait
           
-          # Spuštění UI RustDesku, aby se aktivoval přenos obrazu
+          # Spuštění UI RustDesku
           Start-Process -FilePath $rustdeskExe
           Start-Sleep -Seconds 5
 
-          $tsIp = (tailscale ip -4).Trim()
-          $rdId = (& $rustdeskExe --get-id).Trim()
+          $tsIp = (tailscale ip -4 | Out-String).Trim()
+          $rdId = (& $rustdeskExe --get-id 2>$null | Out-String).Trim()
 
           Write-Host "=========================================================="
           Write-Host "CLOUD PC JE PRIPRAVENO!"
