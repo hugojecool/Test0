@@ -70,20 +70,18 @@ jobs:
             Expand-Archive -Path "C:\CloudBackup\backup.zip" -DestinationPath "C:\CloudBackup\Extracted" -Force
             
             if (Test-Path "C:\CloudBackup\Extracted\MojeData") {
-              Copy-Item "C:\CloudBackup\Extracted\MojeData\*" "C:\MojeData" -Recurse -Force
+              robocopy "C:\CloudBackup\Extracted\MojeData" "C:\MojeData" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
             }
             if (Test-Path "C:\CloudBackup\Extracted\Tailscale") {
-              Copy-Item "C:\CloudBackup\Extracted\Tailscale\*" "C:\ProgramData\Tailscale" -Recurse -Force
+              robocopy "C:\CloudBackup\Extracted\Tailscale" "C:\ProgramData\Tailscale" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
             }
             if (Test-Path "C:\CloudBackup\Extracted\EdgeData") {
-              New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data" | Out-Null
-              Copy-Item "C:\CloudBackup\Extracted\EdgeData\*" "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Recurse -Force
+              robocopy "C:\CloudBackup\Extracted\EdgeData" "$env:LOCALAPPDATA\Microsoft\Edge\User Data" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
             }
             if (Test-Path "C:\CloudBackup\Extracted\ChromeData") {
-              New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Google\Chrome\User Data" | Out-Null
-              Copy-Item "C:\CloudBackup\Extracted\ChromeData\*" "$env:LOCALAPPDATA\Google\Chrome\User Data" -Recurse -Force
+              robocopy "C:\CloudBackup\Extracted\ChromeData" "$env:LOCALAPPDATA\Google\Chrome\User Data" /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
             }
-            Remove-Item "C:\CloudBackup\Extracted" -Recurse -Force
+            Remove-Item "C:\CloudBackup\Extracted" -Recurse -Force -ErrorAction SilentlyContinue
           }
 
       - name: Instalace Tailscale a RustDesk
@@ -98,11 +96,7 @@ jobs:
           Start-Service -Name "Tailscale"
           Start-Sleep -Seconds 3
 
-          if (Test-Path "C:\ProgramData\Tailscale\server-state.conf") {
-            & "C:\Program Files\Tailscale\tailscale.exe" up --unattended
-          } else {
-            & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$env:TS_KEY" --unattended
-          }
+          & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --force-reauth --timeout=30s
           & "C:\Program Files\Tailscale\tailscale.exe" ip -4
 
       - name: Konfigurace obrazovky, RDP a RustDesk
@@ -137,41 +131,35 @@ jobs:
       - name: Rychlé zabalení dat
         if: always()
         run: |
-          Stop-Process -Name "chrome","msedge" -Force -ErrorAction SilentlyContinue
+          # Tvrdé ukončení prohlížečů a všech jejich procesů na pozadí
+          taskkill /F /IM msedge.exe /T 2>$null
+          taskkill /F /IM msedgewebview2.exe /T 2>$null
+          taskkill /F /IM chrome.exe /T 2>$null
           Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-
-          # Promazání dočasné mezipaměti prohlížečů (přihlášení a záložky zůstanou)
-          $cacheFolders = @(
-            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache",
-            "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Code Cache",
-            "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Cache",
-            "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Code Cache"
-          )
-          foreach ($folder in $cacheFolders) {
-            if (Test-Path $folder) { Remove-Item "$folder\*" -Recurse -Force -ErrorAction SilentlyContinue }
-          }
 
           $staging = "C:\CloudBackup\Staging"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
+          # Robocopy zkopíruje soubory, přeskočí mezipaměť (Cache) a nezasekne se na zamčených souborech (/R:0)
           if (Test-Path "C:\MojeData") {
-            Copy-Item "C:\MojeData" "$staging\MojeData" -Recurse -Force
+            robocopy "C:\MojeData" "$staging\MojeData" /E /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
           }
           if (Test-Path "C:\ProgramData\Tailscale") {
-            Copy-Item "C:\ProgramData\Tailscale" "$staging\Tailscale" -Recurse -Force
+            robocopy "C:\ProgramData\Tailscale" "$staging\Tailscale" /E /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
           }
           if (Test-Path "$env:LOCALAPPDATA\Microsoft\Edge\User Data") {
-            Copy-Item "$env:LOCALAPPDATA\Microsoft\Edge\User Data" "$staging\EdgeData" -Recurse -Force
+            robocopy "$env:LOCALAPPDATA\Microsoft\Edge\User Data" "$staging\EdgeData" /E /XD "Cache" "Code Cache" "GPUCache" "Service Worker" /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
           }
           if (Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data") {
-            Copy-Item "$env:LOCALAPPDATA\Google\Chrome\User Data" "$staging\ChromeData" -Recurse -Force
+            robocopy "$env:LOCALAPPDATA\Google\Chrome\User Data" "$staging\ChromeData" /E /XD "Cache" "Code Cache" "GPUCache" "Service Worker" /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
           }
 
           if (Get-ChildItem $staging) {
             Compress-Archive -Path "$staging\*" -DestinationPath "C:\CloudBackup\backup.zip" -Force
           }
-          Remove-Item $staging -Recurse -Force
+          Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
+          exit 0
 
       - name: Uložení do GitHub Cloud Artifacts (záloha ke stažení)
         if: always()
