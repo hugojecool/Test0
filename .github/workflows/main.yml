@@ -33,6 +33,9 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
             throw 'Chyba: Přidejte TAILSCALE_AUTH_KEY do Secrets v nastavení repozitáře.'
           }
+          if (-not $env:TS_KEY.Trim().StartsWith("tskey-auth-")) {
+            throw 'Chyba: TAILSCALE_AUTH_KEY musí začínat na "tskey-auth-". Vygenerujte nový Auth Key v Tailscale.'
+          }
           
           $pwd = $env:RD_PASSWORD
           $categories = 0
@@ -92,11 +95,26 @@ jobs:
         env:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
-          Start-Service -Name "Tailscale"
-          Start-Sleep -Seconds 3
+          $cleanKey = $env:TS_KEY.Trim()
+          Restart-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 5
 
-          & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --force-reauth --timeout=30s
+          # Spuštění tailscale up s tvrdým limitem 30 sekund, aby nikdy nezamrzl
+          $job = Start-Job -ScriptBlock {
+            param($key)
+            & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$key" --hostname="github-cloud-pc" --unattended --force-reauth 2>&1
+          } -ArgumentList $cleanKey
+
+          $completed = Wait-Job $job -Timeout 30
+          $output = Receive-Job $job
+          Remove-Job $job -Force
+
+          if (-not $completed) {
+            Write-Host "Výstup Tailscale před vypršením limitu: $output"
+            throw "Chyba: Tailscale se nestihl připojit do 30 sekund. Zkontrolujte, zda klíč TAILSCALE_AUTH_KEY nevypršel nebo není jednorázový (musí být Reusable)."
+          }
+
+          Write-Host "Tailscale připojen: $output"
           & "C:\Program Files\Tailscale\tailscale.exe" ip -4
 
       - name: Konfigurace obrazovky, RDP a RustDesk
@@ -131,7 +149,6 @@ jobs:
       - name: Rychlé zabalení dat
         if: always()
         run: |
-          # Tvrdé ukončení prohlížečů a všech jejich procesů na pozadí
           taskkill /F /IM msedge.exe /T 2>$null
           taskkill /F /IM msedgewebview2.exe /T 2>$null
           taskkill /F /IM chrome.exe /T 2>$null
@@ -141,7 +158,6 @@ jobs:
           $staging = "C:\CloudBackup\Staging"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
-          # Robocopy zkopíruje soubory, přeskočí mezipaměť (Cache) a nezasekne se na zamčených souborech (/R:0)
           if (Test-Path "C:\MojeData") {
             robocopy "C:\MojeData" "$staging\MojeData" /E /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
           }
