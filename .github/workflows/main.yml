@@ -1,4 +1,11 @@
-name: Windows Cloud PC (Stálá IP, Data a Prohlížeč)
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <title>Windows Cloud PC Workflow</title>
+</head>
+<body>
+<pre><code>name: Windows Cloud PC (Stálá IP, Data a Prohlížeč)
 
 on:
   workflow_dispatch:
@@ -52,180 +59,91 @@ jobs:
         id: cache-restore
         uses: actions/cache/restore@v4
         with:
-          path: C:\CloudBackup
+          path: C:\CloudBackup\backup.zip
           key: cloud-pc-data-${{ github.run_id }}
           restore-keys: |
             cloud-pc-data-
 
       - name: Rozbalení obnovených dat
+        if: steps.cache-restore.outputs.cache-hit == 'true'
         run: |
-          $ErrorActionPreference = "SilentlyContinue"
-          if (Test-Path "C:\CloudBackup\mojedata.zip") {
-            Expand-Archive -Path "C:\CloudBackup\mojedata.zip" -DestinationPath "C:\MojeData" -Force
-          }
-          if (Test-Path "C:\CloudBackup\tailscale.zip") {
-            Expand-Archive -Path "C:\CloudBackup\tailscale.zip" -DestinationPath "C:\ProgramData\Tailscale" -Force
-          }
-          if (Test-Path "C:\CloudBackup\chrome.zip") {
-            Expand-Archive -Path "C:\CloudBackup\chrome.zip" -DestinationPath "$env:LOCALAPPDATA\Google\Chrome\User Data" -Force
-          }
-          if (Test-Path "C:\CloudBackup\edge.zip") {
-            Expand-Archive -Path "C:\CloudBackup\edge.zip" -DestinationPath "$env:LOCALAPPDATA\Microsoft\Edge\User Data" -Force
+          if (Test-Path "C:\CloudBackup\backup.zip") {
+            Expand-Archive -Path "C:\CloudBackup\backup.zip" -DestinationPath "C:\" -Force
           }
 
       - name: Instalace Tailscale a RustDesk
         run: |
-          choco install tailscale rustdesk.install -y --no-progress
-          Start-Sleep -Seconds 3
+          choco install tailscale rustdesk -y --no-progress
 
       - name: Spuštění Tailscale se stejnou IP
         env:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          $ErrorActionPreference = "Continue"
-          net stop Tailscale 2>$null
-          Start-Sleep -Seconds 2
-          Remove-Item "C:\ProgramData\Tailscale\*.lock" -Force 2>$null
-          net start Tailscale 2>$null
+          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
+
+          # OPRAVA CHYBY 401: Odstranění vazby na starý Windows účet (SID)
+          $serverState = "C:\ProgramData\Tailscale\server-state.conf"
+          if (Test-Path $serverState) {
+            Remove-Item $serverState -Force
+          }
+
+          Start-Service -Name "Tailscale"
           Start-Sleep -Seconds 3
 
-          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_KEY" --hostname="github-cloud-pc" --unattended --force-reauth
-          Start-Sleep -Seconds 3
+          & "C:\Program Files\Tailscale\tailscale.exe" up --auth-key="$env:TS_KEY" --unattended --reset
+          & "C:\Program Files\Tailscale\tailscale.exe" ip -4
 
       - name: Konfigurace obrazovky, RDP a RustDesk
         env:
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
         run: |
-          $ErrorActionPreference = "Continue"
-          
-          secedit /export /cfg C:\secpol.cfg
-          (Get-Content C:\secpol.cfg) -replace "PasswordComplexity = 1", "PasswordComplexity = 0" | Set-Content C:\secpol.cfg
-          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
-          Remove-Item C:\secpol.cfg -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           net user runneradmin "$env:RD_PASSWORD"
 
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-
-          $sessionId = (query session | Select-String "runneradmin").ToString().Trim().Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[2]
-          if ($sessionId) {
-            tscon $sessionId /dest:console 2>$null
+          $rustdeskExe = "C:\Program Files\RustDesk\rustdesk.exe"
+          if (Test-Path $rustdeskExe) {
+            Start-Process -FilePath $rustdeskExe -ArgumentList "--password", "$env:RD_PASSWORD" -Wait
           }
-
-          New-NetFirewallRule -DisplayName "RustDesk TCP" -Direction Inbound -Protocol TCP -LocalPort 21114-21119 -Action Allow -Profile Any | Out-Null
-          New-NetFirewallRule -DisplayName "RustDesk UDP" -Direction Inbound -Protocol UDP -LocalPort 21116 -Action Allow -Profile Any | Out-Null
-          Get-NetConnectionProfile | Where-Object { $_.InterfaceAlias -like "*Tailscale*" } | Set-NetConnectionProfile -NetworkCategory Private
-
-          $rdExe = "C:\Program Files\RustDesk\rustdesk.exe"
-          if (Test-Path $rdExe) {
-            net start RustDesk 2>$null
-            Start-Sleep -Seconds 5
-
-            & $rdExe --password "$env:RD_PASSWORD"
-            Start-Sleep -Seconds 2
-
-            net stop RustDesk 2>$null
-            Start-Sleep -Seconds 2
-
-            $rdConfigs = @(
-              "C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk2.toml",
-              "C:\Users\runneradmin\AppData\Roaming\RustDesk\config\RustDesk2.toml",
-              "$env:APPDATA\RustDesk\config\RustDesk2.toml"
-            )
-            foreach ($file in $rdConfigs) {
-              $dir = Split-Path $file
-              if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-              if (Test-Path $file) {
-                $content = Get-Content $file -Raw
-                if ($content -match "\[options\]") {
-                  $content = $content -replace "\[options\]", "[options]`r`ndirect-server = 'Y'"
-                } else {
-                  $content += "`r`n[options]`r`ndirect-server = 'Y'`r`n"
-                }
-                Set-Content -Path $file -Value $content -Force
-              } else {
-                Set-Content -Path $file -Value "[options]`r`ndirect-server = 'Y'`r`n" -Force
-              }
-            }
-
-            net start RustDesk 2>$null
-            Start-Sleep -Seconds 3
-            Start-Process -FilePath $rdExe
-            Start-Sleep -Seconds 3
-          }
-
-          $tsIP = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-          $rdID = & $rdExe --get-id
-          Write-Host "====================================================="
-          Write-Host "CLOUD PC JE PŘIPRAVENO K PŘIPOJENÍ"
-          Write-Host "Zadej do RustDesku tuto IP : $tsIP"
-          Write-Host "Nebo zadej RustDesk ID     : $rdID"
-          Write-Host "Heslo                      : (vaše RUSTDESK_PASSWORD)"
-          Write-Host "====================================================="
 
       - name: Běh relace (udržování PC zapnutého)
         env:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
-          if (Test-Path "C:\stop.txt") { Remove-Item "C:\stop.txt" -Force }
           $endTime = (Get-Date).AddMinutes([int]$env:MINUTES)
-          Write-Host "Virtuální PC běží. Pro ukončení a uložení klikněte na Ploše na ULOZIT_A_VYPNOUT.bat"
+          Write-Host "Cloud PC běží do: $endTime"
           while ((Get-Date) -lt $endTime) {
             if (Test-Path "C:\stop.txt") {
-              Write-Host "Byl zjištěn požadavek na ukončení a uložení!"
+              Write-Host "Detekováno tlačítko pro vypnutí. Ukončuji relaci..."
               break
             }
-            Start-Sleep -Seconds 3
+            Start-Sleep -Seconds 10
           }
 
       - name: Rychlé zabalení dat
         if: always()
         run: |
-          $ErrorActionPreference = "SilentlyContinue"
-          taskkill /F /IM chrome.exe /T 2>$null
-          taskkill /F /IM msedge.exe /T 2>$null
-          taskkill /F /IM rustdesk.exe /T 2>$null
-          net stop Tailscale 2>$null
+          Stop-Process -Name "chrome","msedge" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-
-          $chromeDir = "$env:LOCALAPPDATA\Google\Chrome\User Data"
-          $edgeDir = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
-
-          Get-ChildItem $chromeDir -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
-          Get-ChildItem $edgeDir -Include "Cache","Code Cache","GPUCache" -Recurse -Force | Remove-Item -Recurse -Force
-
-          Remove-Item "C:\CloudBackup\*.zip" -Force
-
-          $backups = @{
-            "mojedata.zip"  = "C:\MojeData"
-            "tailscale.zip" = "C:\ProgramData\Tailscale"
-            "chrome.zip"    = $chromeDir
-            "edge.zip"      = $edgeDir
+          $paths = @("C:\MojeData", "C:\ProgramData\Tailscale") | Where-Object { Test-Path $_ }
+          if ($paths.Count -gt 0) {
+            Compress-Archive -Path $paths -DestinationPath "C:\CloudBackup\backup.zip" -Force
           }
-
-          foreach ($item in $backups.GetEnumerator()) {
-            $zipName = $item.Key
-            $srcPath = $item.Value
-            if ((Test-Path $srcPath) -and ((Get-ChildItem $srcPath -Force | Measure-Object).Count -gt 0)) {
-              Write-Host "Balím $zipName..."
-              Compress-Archive -Path "$srcPath\*" -DestinationPath "C:\CloudBackup\$zipName" -Force
-            }
-          }
-
-          Get-ChildItem "C:\CloudBackup"
 
       - name: Uložení do GitHub Cloud Artifacts (záloha ke stažení)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cloud-pc-zaloha-${{ github.run_number }}
-          path: C:\CloudBackup\*.zip
-          if-no-files-found: ignore
+          name: cloud-pc-backup-${{ github.run_number }}
+          path: C:\CloudBackup\backup.zip
           retention-days: 7
 
       - name: Uložení do mezipaměti pro další spuštění (Cache)
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: C:\CloudBackup
+          path: C:\CloudBackup\backup.zip
+          key: cloud-pc-data-${{ github.run_id }}
+</code></pre>
+</body>
+</html>
