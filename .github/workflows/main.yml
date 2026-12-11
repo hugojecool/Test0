@@ -1,11 +1,4 @@
-<!DOCTYPE html>
-<html lang="cs">
-<head>
-  <meta charset="UTF-8">
-  <title>Windows Cloud PC Workflow</title>
-</head>
-<body>
-<pre><code>name: Windows Cloud PC (Stálá IP, Data a Prohlížeč)
+name: Windows Cloud PC (Stálá IP, Data a Prohlížeč)
 
 on:
   workflow_dispatch:
@@ -81,7 +74,6 @@ jobs:
         run: |
           Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
 
-          # OPRAVA CHYBY 401: Odstranění vazby na starý Windows účet (SID)
           $serverState = "C:\ProgramData\Tailscale\server-state.conf"
           if (Test-Path $serverState) {
             Remove-Item $serverState -Force
@@ -144,6 +136,3 @@ jobs:
         with:
           path: C:\CloudBackup\backup.zip
           key: cloud-pc-data-${{ github.run_id }}
-</code></pre>
-</body>
-</html>
