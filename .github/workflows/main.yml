@@ -116,6 +116,7 @@ jobs:
         if: always()
         run: |
           Stop-Process -Name "chrome","msedge" -Force -ErrorAction SilentlyContinue
+          Stop-Service -Name "Tailscale" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           $paths = @("C:\MojeData", "C:\ProgramData\Tailscale") | Where-Object { Test-Path $_ }
           if ($paths.Count -gt 0) {
